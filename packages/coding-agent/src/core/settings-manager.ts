@@ -29,6 +29,8 @@ import type {
 export type {
 	BranchSummarySettings,
 	CacheWarmingMode,
+	CodemodeMode,
+	CodemodeSettings,
 	CompactionModelOverride,
 	CompactionSettings,
 	DefaultProjectTrust,
@@ -1044,16 +1046,6 @@ export class SettingsManager {
 	setCollapseChangelog(collapse: boolean): void {
 		this.globalSettings.collapseChangelog = collapse;
 		this.markModified("collapseChangelog");
-		this.save();
-	}
-
-	getEnableInstallTelemetry(): boolean {
-		return this.settings.enableInstallTelemetry ?? SETTINGS_DEFAULTS.enableInstallTelemetry;
-	}
-
-	setEnableInstallTelemetry(enabled: boolean): void {
-		this.globalSettings.enableInstallTelemetry = enabled;
-		this.markModified("enableInstallTelemetry");
 		this.save();
 	}
 

@@ -46,7 +46,7 @@ describe("defaultTools setting", () => {
 			await createAgentSession({
 				cwd: tempDir,
 				agentDir,
-				model: getModel("anthropic", "claude-sonnet-4-5")!,
+				model: getModel("anthropic", "claude-sonnet-4-6")!,
 				settingsManager,
 				sessionManager: SessionManager.inMemory(tempDir),
 				resourceLoader,
@@ -228,7 +228,7 @@ describe("defaultTools setting", () => {
 				await createAgentSession({
 					cwd: tempDir,
 					agentDir,
-					model: getModel("anthropic", "claude-sonnet-4-5")!,
+					model: getModel("anthropic", "claude-sonnet-4-6")!,
 					settingsManager,
 					sessionManager: SessionManager.inMemory(tempDir),
 					resourceLoader,
@@ -350,7 +350,7 @@ describe("defaultTools setting", () => {
 				await createAgentSession({
 					cwd: tempDir,
 					agentDir,
-					model: getModel("anthropic", "claude-sonnet-4-5")!,
+					model: getModel("anthropic", "claude-sonnet-4-6")!,
 					settingsManager,
 					sessionManager,
 					resourceLoader,
@@ -398,16 +398,16 @@ describe("defaultTools setting", () => {
 		});
 
 		it("keeps registered tools outside the tools allowlist inactive on tree navigation", async () => {
-			// An allowlist keeps registered custom tools inactive unless they are named.
+			// An allowlist without mcp__ entries keeps MCP tools registered but inactive.
 			const sessionManager = createRecordedSession(["read"]);
 			const target = sessionManager.appendMessage({ role: "user", content: "first", timestamp: Date.now() });
 			const session = await resume(sessionManager, {
 				tools: ["read"],
 				customTools: [
 					{
-						name: "service__server__lookup",
+						name: "mcp__server__lookup",
 						label: "Lookup",
-						description: "Custom tool",
+						description: "MCP tool",
 						parameters: Type.Object({}),
 						execute: async () => ({ content: [{ type: "text", text: "ok" }], details: {} }),
 					},
@@ -461,7 +461,7 @@ describe("defaultTools setting", () => {
 		const { session } = await createAgentSessionFromServices({
 			services,
 			sessionManager: SessionManager.inMemory(tempDir),
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-sonnet-4-6")!,
 		});
 
 		expect(

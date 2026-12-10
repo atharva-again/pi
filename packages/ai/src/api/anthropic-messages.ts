@@ -1569,8 +1569,9 @@ function convertMessages(
 						return convertImageBlock(item);
 					} else {
 						return {
-							type: "text",
-							text: `(document omitted: this API does not support native documents): ${item.filename ?? "attachment"}`,
+							type: "document",
+							source: { type: "base64", media_type: "application/pdf", data: item.data },
+							...(item.filename ? { title: item.filename } : {}),
 						};
 					}
 				});

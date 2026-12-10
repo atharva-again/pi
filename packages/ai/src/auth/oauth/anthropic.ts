@@ -23,7 +23,8 @@ const REDIRECT_URI = `http://localhost:${CALLBACK_PORT}${CALLBACK_PATH}`;
 const COPY_CODE_REDIRECT_URI = "https://platform.claude.com/oauth/code/callback";
 const ANTHROPIC_BROWSER_LOGIN_METHOD = "browser";
 const ANTHROPIC_COPY_CODE_LOGIN_METHOD = "copy_code";
-const SCOPES = "org:create_api_key user:profile user:inference user:sessions:claude_code user:file_upload";
+const SCOPES =
+	"org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
 
 function parseAuthorizationInput(input: string): { code?: string; state?: string } {
 	const value = input.trim();

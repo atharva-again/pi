@@ -10,7 +10,7 @@ function getValidator(schema: Tool["parameters"]): CoercingValidator {
 	if (cached) {
 		return cached;
 	}
-	// A $ref that names nothing (a dangling definition in a tool schema) rejects only values at its place,
+	// A $ref that names nothing (a dangling definition in an MCP server's schema) rejects only values at its place,
 	// instead of making every call of the tool fail.
 	const validator = compile(schema, { formats, coerce: true, unresolvedRefs: "reject" });
 	validatorCache.set(schema, validator);

@@ -760,7 +760,7 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 				{ id: "anthropic", name: "Anthropic", authType: "oauth", subscription: true },
 				{ id: "anthropic", name: "Anthropic", authType: "api_key", subscription: true },
 				{ id: "openai", name: "OpenAI", authType: "api_key" },
-				{ id: "openai-codex", name: "OpenAI Codex", authType: "oauth", subscription: false },
+				{ id: "radius", name: "Radius", authType: "oauth", subscription: false },
 			],
 		};
 
@@ -778,14 +778,12 @@ describe("InteractiveMode.createBaseAutocompleteProvider", () => {
 			},
 		]);
 
-		// OAuth sign-in without a subscription is an account.
-		const accountLine = "/login openai-codex";
-		const accountSuggestions = await provider.getSuggestions([accountLine], 0, accountLine.length, {
+		// OAuth sign-in without a subscription, such as Radius, is an account.
+		const radiusLine = "/login radius";
+		const radiusSuggestions = await provider.getSuggestions([radiusLine], 0, radiusLine.length, {
 			signal: new AbortController().signal,
 		});
-		expect(accountSuggestions?.items).toEqual([
-			{ value: "openai-codex", label: "openai-codex", description: "OpenAI Codex · account" },
-		]);
+		expect(radiusSuggestions?.items).toEqual([{ value: "radius", label: "radius", description: "Radius · account" }]);
 	});
 });
 describe("InteractiveMode.showLoadedResources", () => {

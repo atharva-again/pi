@@ -15,39 +15,41 @@ async function check(t, manifest) {
 	return spawnSync(process.execPath, [script], { cwd: root, encoding: "utf8" });
 }
 
-test("rejects external registry dependency ranges in every direct dependency section", async (t) => {
+// #10865: internal workspace dependencies must not allow incompatible newer releases.
+test("rejects internal and external registry dependency ranges in every direct dependency section", async (t) => {
 	const result = await check(t, {
 		dependencies: {
-			"@earendil-works/pi-agent-core": "^1.2.0",
+			"@earendil-works/pi-codemode": "^1.2.0",
 			"@earendil-works/chord": "~1.2.0",
 			external: "^1.0.0",
 		},
-		devDependencies: { externalDev: "1.x" },
-		optionalDependencies: { externalOptional: "*" },
+		devDependencies: { "@earendil-works/pi-ai": "1.x" },
+		optionalDependencies: { "@earendil-works/pi-tui": "*" },
 	});
 	assert.equal(result.status, 1);
 	for (const dependency of [
+		"dependencies.@earendil-works/pi-codemode",
+		"dependencies.@earendil-works/chord",
 		"dependencies.external",
-		"devDependencies.externalDev",
-		"optionalDependencies.externalOptional",
+		"devDependencies.@earendil-works/pi-ai",
+		"optionalDependencies.@earendil-works/pi-tui",
 	]) {
 		assert.ok(result.stderr.includes(`${dependency} must be pinned`), result.stderr);
 	}
-	assert.doesNotMatch(result.stderr, /@earendil-works\//);
 });
 
-test("accepts internal ranges, exact external versions, exact registry aliases, and non-registry specifiers", async (t) => {
+test("accepts exact internal and external versions, exact registry aliases, and non-registry specifiers", async (t) => {
 	const result = await check(t, {
 		dependencies: {
-			"@earendil-works/pi-agent-core": "^1.2.0",
-			"@earendil-works/chord": "~1.2.0",
+			"@earendil-works/pi-codemode": "1.2.0",
+			"@earendil-works/chord": "1.2.0",
 			external: "1.0.0",
 			alias: "npm:@earendil-works/pi-ai@1.1.0",
 			local: "file:../local",
 			workspace: "workspace:*",
 		},
-		devDependencies: { externalDev: "1.2.0" },
-		optionalDependencies: { externalOptional: "1.2.0-rc.1" },
+		devDependencies: { "@earendil-works/pi-ai": "1.2.0" },
+		optionalDependencies: { "@earendil-works/pi-tui": "1.2.0-rc.1" },
 	});
 	assert.equal(result.status, 0, result.stderr);
 });

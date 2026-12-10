@@ -106,9 +106,10 @@ async function fitBase64(image: ImageContent, limits: ImageLimits, processor: Im
 
 /**
  * The `fit-images` extension: an `afterTool` hook that fits the images of every result the model gets to the
- * conversation model's current limits (`fitImages`) before it is committed, and says what changed in an `info`
- * diagnostic (code `image`). Hooks of extensions installed before it see the images unfitted. Nested calls' results
- * are left as they are: the program that made the call gets them, not the model.
+ * conversation model's current limits (`fitImages`) before it is committed, whichever tool made them (an MCP tool, code
+ * mode's `image()`), and says what changed in an `info` diagnostic (code `image`). Hooks of extensions installed before
+ * it see the images unfitted. Nested calls' results are left as they are: the program that made the call gets them, not
+ * the model.
  */
 export function createFitImagesExtension(processor: ImageProcessor): Extension {
 	return defineExtension({

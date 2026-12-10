@@ -30,7 +30,6 @@ Expose only the working folder, credentials, and network destinations needed for
 ## Run Pi in plain Docker
 
 Plain Docker provides the simplest whole-process container boundary.
-This fork does not publish an npm package, so build the image from a fork checkout.
 
 ### Build the image
 
@@ -48,7 +47,7 @@ RUN npm install --ignore-scripts
 ENTRYPOINT ["/pi/pi-test.sh"]
 ```
 
-Build it from the fork checkout root:
+Build it from the directory containing the file:
 
 ```bash
 docker build -t pi-sandbox -f Dockerfile.pi .

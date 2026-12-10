@@ -27,7 +27,6 @@ export const SETTINGS_DEFAULTS = {
 	quietStartup: false,
 	defaultProjectTrust: "ask",
 	collapseChangelog: false,
-	enableInstallTelemetry: true,
 	enableAnalytics: false,
 	enableSkillCommands: true,
 	terminal: {
@@ -57,6 +56,10 @@ export const SETTINGS_DEFAULTS = {
 		cacheWarming: false,
 		compactionCosts: false,
 		reasoningDrops: false,
+	},
+	codemode: {
+		mode: "on",
+		inlineBudget: 0,
 	},
 	cacheWarming: "idle",
 	tuiMode: "fullscreen",

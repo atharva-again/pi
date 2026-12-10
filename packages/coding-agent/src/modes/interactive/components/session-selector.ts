@@ -374,11 +374,20 @@ class SessionList implements Component, Focusable {
 		this.filterSessions(this.searchInput.getValue());
 	}
 
+	setSessionPinned(pinPath: string, pinned: boolean): void {
+		this.allSessions = this.allSessions.map((session) =>
+			(session.pinPath ?? canonicalizePath(session.path) ?? session.path) === pinPath
+				? { ...session, pinned }
+				: session,
+		);
+		this.filterSessions(this.searchInput.getValue());
+	}
+
 	/**
 	 * @param partial true when more sessions are still loading; a selected session missing from a
 	 * partial list stays the selection target until it arrives
 	 */
-	setSessions(sessions: SessionSelectorSession[], showCwd: boolean, partial = false): void {
+	setSessions(sessions: SessionInfo[], showCwd: boolean, partial = false): void {
 		const pendingPath = this.selectionTouched ? this.pendingSelectedPath : undefined;
 		const selectedPath = this.selectionTouched ? (pendingPath ?? this.getSelectedSessionPath()) : undefined;
 		this.allSessions = sessions;
@@ -398,20 +407,6 @@ class SessionList implements Component, Focusable {
 			} else {
 				this.pendingSelectedPath = undefined;
 			}
-		}
-	}
-
-	setSessionPinned(pinPath: string, pinned: boolean): void {
-		const selectedPath = this.getSelectedSessionPath();
-		this.allSessions = this.allSessions.map((session) =>
-			(session.pinPath ?? canonicalizePath(session.path) ?? session.path) === pinPath
-				? { ...session, pinned }
-				: session,
-		);
-		this.filterSessions(this.searchInput.getValue());
-		if (selectedPath) {
-			const selectedIndex = this.filteredSessions.findIndex((node) => node.session.path === selectedPath);
-			if (selectedIndex >= 0) this.selectedIndex = selectedIndex;
 		}
 	}
 
@@ -476,14 +471,14 @@ class SessionList implements Component, Focusable {
 				if (this.showCwd) {
 					emptyMessage = `  No named sessions found. Press ${toggleKey} to show all.`;
 				} else {
-					emptyMessage = `  No named sessions in current folder. Press ${toggleKey} to show all, or Tab to view all.`;
+					emptyMessage = `  No named sessions in current folder. Press ${toggleKey} to show all, or ${keyText("tui.input.tab")} to view all.`;
 				}
 			} else if (this.showCwd) {
 				// "All" scope - no sessions anywhere that match filter
 				emptyMessage = "  No sessions found";
 			} else {
 				// "Current folder" scope - hint to try "all"
-				emptyMessage = "  No sessions in current folder. Press Tab to view all.";
+				emptyMessage = `  No sessions in current folder. Press ${keyText("tui.input.tab")} to view all.`;
 			}
 			lines.push(theme.fg("muted", truncateToWidth(emptyMessage, width, "…")));
 			return lines;
@@ -790,8 +785,8 @@ export class SessionSelectorComponent extends Container implements Focusable {
 	private currentSessionsLoader: SessionsLoader;
 	private allSessionsLoader: SessionsLoader;
 	private requestRender: () => void;
-	private renameSession?: (sessionPath: string, currentName: string | undefined) => Promise<void>;
 	private pinStore: SessionPinStore;
+	private renameSession?: (sessionPath: string, currentName: string | undefined) => Promise<void>;
 	private currentLoad: AbortController | null = null;
 	private allLoad: AbortController | null = null;
 
@@ -976,34 +971,6 @@ export class SessionSelectorComponent extends Container implements Focusable {
 		}
 	}
 
-	private togglePin(pinPath: string, pinned: boolean): void {
-		try {
-			this.pinStore.setPinned(pinPath, pinned);
-			const updateSessions = (sessions: SessionSelectorSession[] | null): SessionSelectorSession[] | null =>
-				sessions?.map((session) =>
-					(session.pinPath ?? canonicalizePath(session.path) ?? session.path) === pinPath
-						? { ...session, pinned }
-						: session,
-				) ?? null;
-			this.currentSessions = updateSessions(this.currentSessions);
-			this.allSessions = updateSessions(this.allSessions);
-			this.sessionList.setSessionPinned(pinPath, pinned);
-			this.header.setStatusMessage({ type: "info", message: pinned ? "Session pinned" : "Session unpinned" }, 2000);
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			this.header.setStatusMessage({ type: "error", message: `Failed to update pin: ${message}` }, 3000);
-		}
-		this.requestRender();
-	}
-
-	private withPins(sessions: SessionInfo[]): SessionSelectorSession[] {
-		const pinnedPaths = this.pinStore.getPinnedSessionPaths();
-		return sessions.map((session) => {
-			const pinPath = canonicalizePath(session.path) ?? session.path;
-			return { ...session, pinPath, pinned: pinnedPaths.has(pinPath) };
-		});
-	}
-
 	private enterRenameMode(sessionPath: string, currentName: string | undefined): void {
 		this.mode = "rename";
 		this.renameTargetPath = sessionPath;
@@ -1017,7 +984,7 @@ export class SessionSelectorComponent extends Container implements Focusable {
 		panel.addChild(new Spacer(1));
 		panel.addChild(
 			new Text(
-				theme.fg("muted", `${keyText("tui.select.confirm")} to save · ${keyText("tui.select.cancel")} to cancel`),
+				theme.fg("muted", `${keyText("tui.input.submit")} to save · ${keyText("tui.select.cancel")} to cancel`),
 				1,
 				0,
 			),
@@ -1135,6 +1102,34 @@ export class SessionSelectorComponent extends Container implements Focusable {
 		this.header.setSortMode(this.sortMode);
 		this.sessionList.setSortMode(this.sortMode);
 		this.requestRender();
+	}
+
+	private togglePin(pinPath: string, pinned: boolean): void {
+		try {
+			this.pinStore.setPinned(pinPath, pinned);
+			const updateSessions = (sessions: SessionSelectorSession[] | null): SessionSelectorSession[] | null =>
+				sessions?.map((session) =>
+					(session.pinPath ?? canonicalizePath(session.path) ?? session.path) === pinPath
+						? { ...session, pinned }
+						: session,
+				) ?? null;
+			this.currentSessions = updateSessions(this.currentSessions);
+			this.allSessions = updateSessions(this.allSessions);
+			this.sessionList.setSessionPinned(pinPath, pinned);
+			this.header.setStatusMessage({ type: "info", message: pinned ? "Session pinned" : "Session unpinned" }, 2000);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			this.header.setStatusMessage({ type: "error", message: `Failed to update pin: ${message}` }, 3000);
+		}
+		this.requestRender();
+	}
+
+	private withPins(sessions: SessionInfo[]): SessionSelectorSession[] {
+		const pinnedPaths = this.pinStore.getPinnedSessionPaths();
+		return sessions.map((session) => {
+			const pinPath = canonicalizePath(session.path) ?? session.path;
+			return { ...session, pinPath, pinned: pinnedPaths.has(pinPath) };
+		});
 	}
 
 	private toggleNameFilter(): void {

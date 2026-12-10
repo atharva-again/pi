@@ -74,7 +74,7 @@ describe("deferred tools and tool_search", () => {
 			"github_get_issue",
 			"github_list_repos",
 		]);
-		// Deferred tools stay callable by other tools.
+		// Deferred tools stay callable by other tools, such as code mode scripts.
 		expect((await root.agent(context)).callable.map((each) => each.name)).toContain("github_get_issue");
 		await (await root.submit({ type: "input", content: "go" }, context)).wait(context);
 		const entries = await allEntries(root);

@@ -296,7 +296,7 @@ const PATHS: readonly Path[] = [
 					id: "auto",
 					name: "a",
 					api: "pi-messages",
-					provider: "test-gateway",
+					provider: "radius",
 					baseUrl: "https://example.test/v1",
 				},
 				context,

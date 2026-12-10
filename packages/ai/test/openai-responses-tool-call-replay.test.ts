@@ -33,7 +33,7 @@ describe("OpenAI Responses tool call replay", () => {
 			role: "assistant",
 			content: [
 				{ type: "toolCall", id: "call_1|fc_1", name: "read", arguments: { path: "calc.py" } },
-				{ type: "toolCall", id: "call_2|ctc_2", name: "lookup", arguments: { input: "hello" } },
+				{ type: "toolCall", id: "call_2|ctc_2", name: "codemode", arguments: { code: "text(1)" } },
 			],
 			api: model.api,
 			provider: model.provider,
@@ -47,12 +47,12 @@ describe("OpenAI Responses tool call replay", () => {
 				{ role: "user", content: "Use the tools.", timestamp: Date.now() },
 				assistant,
 				toolResult("call_1|fc_1", "read"),
-				toolResult("call_2|ctc_2", "lookup"),
+				toolResult("call_2|ctc_2", "codemode"),
 			],
 		});
 
 		const input = convertResponsesMessages(model, context, new Set(["openai-codex"]), {
-			grammarToolInputProperties: new Map([["lookup", "input"]]),
+			grammarToolInputProperties: new Map([["codemode", "code"]]),
 		});
 
 		expect(input).toContainEqual({
@@ -67,8 +67,8 @@ describe("OpenAI Responses tool call replay", () => {
 			type: "custom_tool_call",
 			id: "ctc_2",
 			call_id: "call_2",
-			name: "lookup",
-			input: "hello",
+			name: "codemode",
+			input: "text(1)",
 			status: "completed",
 		});
 	});

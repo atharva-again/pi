@@ -1,7 +1,6 @@
 import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuthStorage } from "../../../src/core/auth-storage.ts";
-import { defaultModelPerProvider } from "../../../src/core/model-resolver.ts";
 import { ModelRuntime } from "../../../src/core/model-runtime.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { createHarness, type Harness } from "../harness.ts";
@@ -25,13 +24,6 @@ const dynamicModel: Model<"openai-completions"> = {
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 1000,
 	maxTokens: 100,
-};
-
-const openAiDefaultModel: Model<"openai-completions"> = {
-	...dynamicModel,
-	id: defaultModelPerProvider.openai!,
-	name: "OpenAI default",
-	provider: "openai",
 };
 
 describe("issues #7027 and #7113 credential refresh hang", () => {
@@ -133,11 +125,9 @@ describe("issues #7027 and #7113 credential refresh hang", () => {
 
 describe("post-login model discovery", () => {
 	let harness: Harness | undefined;
-
 	afterEach(() => {
 		vi.useRealTimers();
 		harness?.cleanup();
-		harness = undefined;
 		vi.restoreAllMocks();
 	});
 
@@ -171,52 +161,53 @@ describe("post-login model discovery", () => {
 			maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(),
 			ui: { requestRender: vi.fn() },
 		};
-		await complete.call(context, "openai", "OpenAI", "oauth", unknownModel);
-		expect(context.showStatus).toHaveBeenCalledWith(expect.stringContaining("Refreshing model catalog"));
+		await complete.call(context, "radius", "Radius", "oauth", unknownModel);
+		expect(context.showStatus).toHaveBeenCalledWith(expect.stringContaining("Credentials saved"));
+		expect(context.showError).not.toHaveBeenCalled();
+		expect(setModel).not.toHaveBeenCalled();
 
 		return {
 			...context,
 			setModel,
 			currentModel,
-			async discover(models: Model<Api>[]) {
-				availableModels.mockReturnValue(models);
+			async discover(ids: string[]) {
+				availableModels.mockReturnValue(ids.map((id) => ({ ...model, provider: "radius", id })));
 				finishRefresh();
 				await vi.advanceTimersByTimeAsync(0);
 			},
 		};
 	}
 
-	it("selects the configured default from the refreshed catalog", async () => {
+	it.each([
+		{ models: ["fast", "balanced"], selected: "balanced" },
+		{ models: ["fast", "powerful"], selected: "fast" },
+	])("selects $selected from the refreshed catalog $models", async ({ models, selected }) => {
 		const login = await startLogin();
-		const otherModel = { ...openAiDefaultModel, id: "other" };
-		await login.discover([otherModel, openAiDefaultModel]);
-
-		expect(defaultModelPerProvider.openai).toBe(openAiDefaultModel.id);
-		expect(login.setModel).toHaveBeenCalledWith(openAiDefaultModel, { persist: true });
+		await login.discover(models);
+		expect(login.setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: "radius", id: selected }), {
+			persist: true,
+		});
 		expect(login.showError).not.toHaveBeenCalled();
 	});
 
 	it("reports an empty catalog only after refresh", async () => {
 		const login = await startLogin();
 		await login.discover([]);
-
 		expect(login.setModel).not.toHaveBeenCalled();
 		expect(login.showError).toHaveBeenCalledWith(expect.stringContaining("no models are available"));
 	});
 
-	it("preserves a model selected while the catalog refresh is running", async () => {
+	it("preserves a model selected during refresh", async () => {
 		const login = await startLogin();
 		login.currentModel.mockReturnValue(harness!.getModel());
-		await login.discover([openAiDefaultModel]);
-
+		await login.discover(["fast", "balanced"]);
 		expect(login.setModel).not.toHaveBeenCalled();
 		expect(login.showError).not.toHaveBeenCalled();
 	});
 
-	it("bounds the catalog refresh to 15 seconds", async () => {
+	it("bounds refresh to 15 seconds", async () => {
 		const login = await startLogin();
 		await vi.advanceTimersByTimeAsync(15_000);
-
 		expect(login.showWarning).toHaveBeenCalledWith(expect.stringContaining("timed out"));
 		expect(login.showError).toHaveBeenCalledWith(expect.stringContaining("no models are available"));
 		expect(login.setModel).not.toHaveBeenCalled();

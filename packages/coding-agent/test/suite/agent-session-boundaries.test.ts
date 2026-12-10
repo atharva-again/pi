@@ -262,8 +262,7 @@ describe("AgentSession actionable boundaries", () => {
 
 		await harness.session.prompt("start");
 
-		// Two extension entries and the fork's work-duration entry are published at the boundary.
-		expect(snapshots).toHaveLength(3);
+		expect(snapshots).toHaveLength(2);
 		expect(snapshots.every((snapshot) => snapshot.includes("committed context"))).toBe(true);
 	});
 

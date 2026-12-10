@@ -1,5 +1,5 @@
 /**
- * Nested image storage benchmark. One model-issued orchestrator call loops `count` times: a
+ * Nested image storage benchmark. One model-issued `script` call, as a code mode call would, loops `count` times: a
  * nested `read_image` call returns a unique base64 image of `bytes` characters, then a nested `classify` call reads it.
  * The `inline` variant passes the image data in `classify`'s arguments; the `reference` variant passes the `taskId` of
  * the `read_image` result, whose value is the image, and `classify` resolves it from its caller's `NestedCallDoc`.

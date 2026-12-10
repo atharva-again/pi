@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { Agent, type AgentMessage, setDefaultStreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { DocumentContent, ImageContent, ModelsSimpleStreamOptions, TextContent } from "@earendil-works/pi-ai";
+import type { ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type Message, type Model, streamSimple } from "@earendil-works/pi-ai/compat";
 import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
@@ -40,29 +40,6 @@ import {
 } from "./tools/index.ts";
 import { getBranchSelection } from "./virtual-models.ts";
 
-function replaceBlockedImages(content: (ImageContent | TextContent)[]): TextContent[];
-function replaceBlockedImages(
-	content: (ImageContent | TextContent | DocumentContent)[],
-): (TextContent | DocumentContent)[];
-function replaceBlockedImages(
-	content: (ImageContent | TextContent | DocumentContent)[],
-): (TextContent | DocumentContent)[] {
-	const filteredContent: (TextContent | DocumentContent)[] = [];
-	let previousWasPlaceholder = false;
-	for (const block of content) {
-		if (block.type === "image") {
-			if (!previousWasPlaceholder) {
-				filteredContent.push({ type: "text", text: "Image reading is disabled." });
-			}
-			previousWasPlaceholder = true;
-			continue;
-		}
-		filteredContent.push(block);
-		previousWasPlaceholder = block.type === "text" && block.text === "Image reading is disabled.";
-	}
-	return filteredContent;
-}
-
 // Preserve the pre-0.81 fallback for extensions that construct Agent instances
 // or invoke low-level agent loops without supplying streamFn. Agent core remains
 // provider-agnostic and does not import pi-ai/compat itself.
@@ -99,7 +76,9 @@ export interface CreateAgentSessionOptions {
 	 * selection when configured. Otherwise it enables the default built-in tools
 	 * (read, bash, edit, write). Extension/custom tools remain enabled unless
 	 * `noTools` changes that default. When provided, only matching tools are
-	 * enabled. An empty list, like `noTools: "all"`, disables all tools.
+	 * enabled. MCP tools stay registered for codemode and tool search unless an
+	 * entry starts with `mcp__`; then only matching MCP tools are kept. An empty
+	 * list, like `noTools: "all"`, disables MCP tools too.
 	 *
 	 * A list of only `+name` and `-name` entries is not an allowlist: it adds tools
 	 * to or removes them from the default selection, like the `defaultTools` setting.
@@ -108,7 +87,7 @@ export interface CreateAgentSessionOptions {
 	tools?: string[];
 	/**
 	 * Optional denylist of tool names or patterns to disable. Applies after `tools` when both are
-	 * provided.
+	 * provided, MCP tools included.
 	 */
 	excludeTools?: string[];
 	/** Custom tools to register (in addition to built-in tools). */
@@ -321,15 +300,29 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		if (!settingsManager.getBlockImages()) {
 			return converted;
 		}
-		// Filter out ImageContent from all messages, replacing with text placeholder
+		// Filter images from all messages while preserving text and document blocks.
 		return converted.map((msg) => {
 			if (msg.role === "user" && Array.isArray(msg.content)) {
 				if (!msg.content.some((block) => block.type === "image")) return msg;
-				return { ...msg, content: replaceBlockedImages(msg.content) };
+				return {
+					...msg,
+					content: msg.content.flatMap((block) =>
+						block.type === "image"
+							? [{ type: "text" as const, text: "(image omitted: image input disabled)" }]
+							: [block],
+					),
+				};
 			}
 			if (msg.role === "toolResult") {
 				if (!msg.content.some((block) => block.type === "image")) return msg;
-				return { ...msg, content: replaceBlockedImages(msg.content) };
+				return {
+					...msg,
+					content: msg.content.flatMap((block) =>
+						block.type === "image"
+							? [{ type: "text" as const, text: "(image omitted: image input disabled)" }]
+							: [block],
+					),
+				};
 			}
 			return msg;
 		});
@@ -353,8 +346,8 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			websocketConnectTimeoutMs: options.websocketConnectTimeoutMs ?? settingsManager.getWebSocketConnectTimeoutMs(),
 			maxRetries: options.maxRetries ?? providerRetrySettings.maxRetries,
 			maxRetryDelayMs: options.maxRetryDelayMs ?? providerRetrySettings.maxRetryDelayMs,
-			// Replaces the agent loop's default identity; read per request so telemetry changes apply at once.
-			identity: getClientIdentity(settingsManager),
+			// Replaces the agent loop's default identity.
+			identity: getClientIdentity(),
 			transformHeaders: async (headers) =>
 				headerRunner?.hasHandlers("before_provider_headers")
 					? headerRunner.emitBeforeProviderHeaders(headers)

@@ -11,7 +11,6 @@ import {
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { getMarkdownTheme, theme } from "../theme/theme.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
-import type { MermaidMarkdownCodeBlockRendererFactory } from "./mermaid.ts";
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";
 const OSC133_ZONE_END = "\x1b]133;B\x07";
@@ -36,12 +35,11 @@ export class AssistantMessageComponent extends Container {
 	private hiddenThinkingLabel: string;
 	private outputPad: number;
 	private markdownTransformers: readonly MarkdownTransformer[];
-	private mermaidRendererFactory?: MermaidMarkdownCodeBlockRendererFactory;
-	private messageId?: string;
-	private timestamp?: string;
 	private lastMessage?: AssistantMessage;
 	private hasToolCalls = false;
 	private isStreaming = false;
+	private messageId?: string;
+	private timestamp?: string;
 	private thinkingVisibilityOverrides = new Map<number, boolean>();
 	private markdownSlots: MarkdownSlot[] = [];
 	private zoneLines?: { source: readonly string[]; lines: string[] };
@@ -55,7 +53,6 @@ export class AssistantMessageComponent extends Container {
 		markdownTransformers: readonly MarkdownTransformer[] = [],
 		messageId?: string,
 		timestamp?: string,
-		mermaidRendererFactory?: MermaidMarkdownCodeBlockRendererFactory,
 	) {
 		super();
 
@@ -64,7 +61,6 @@ export class AssistantMessageComponent extends Container {
 		this.hiddenThinkingLabel = hiddenThinkingLabel;
 		this.outputPad = outputPad;
 		this.markdownTransformers = markdownTransformers;
-		this.mermaidRendererFactory = mermaidRendererFactory;
 		this.messageId = messageId;
 		this.timestamp = timestamp;
 
@@ -173,7 +169,6 @@ export class AssistantMessageComponent extends Container {
 									this.messageId,
 									this.timestamp,
 								),
-								renderCodeBlock: this.mermaidRendererFactory?.(this.isStreaming),
 							}),
 					),
 				);

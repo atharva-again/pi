@@ -25,7 +25,7 @@ export function getSourcePackageKey(identity: SourcePackageIdentity): string {
 	});
 }
 
-/** Prefix of built-in tool and extension paths, such as `builtin:read` or `builtin:tool-search`. */
+/** Prefix of built-in tool and extension paths, such as `builtin:read` or `builtin:mcp`. */
 export const BUILTIN_PATH_PREFIX = "builtin:";
 
 /**

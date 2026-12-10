@@ -67,61 +67,6 @@ describe("Markdown component", () => {
 		});
 	});
 
-	describe("Custom code block rendering", () => {
-		it("renders custom lines for top-level fenced blocks without wrapping image sequences", () => {
-			const imageSequence = "\x1b_Ga=T,f=100;encoded-image\x1b\\";
-			const markdown = new Markdown(
-				"```mermaid\nflowchart LR\nA --> B\n```",
-				1,
-				0,
-				defaultMarkdownTheme,
-				undefined,
-				{
-					renderCodeBlock: (token, availableWidth) => {
-						assert.strictEqual(token.lang, "mermaid");
-						assert.strictEqual(availableWidth, 38);
-						return { type: "rendered", lines: [imageSequence, ""] };
-					},
-				},
-			);
-
-			const lines = markdown.render(40);
-
-			assert.ok(lines.includes(imageSequence));
-			assert.ok(!lines.some((line) => line.includes("```mermaid")));
-		});
-
-		it("renders the ordinary code block and warning when a renderer falls back", () => {
-			const markdown = new Markdown("```mermaid\ninvalid diagram\n```", 0, 0, defaultMarkdownTheme, undefined, {
-				renderCodeBlock: () => ({ type: "fallback", warning: "Mermaid diagram not rendered" }),
-			});
-
-			const plainLines = markdown.render(80).map((line) => stripAnsi(line).trimEnd());
-
-			assert.ok(plainLines.some((line) => line.includes("```mermaid")));
-			assert.ok(plainLines.some((line) => line.includes("invalid diagram")));
-			assert.ok(plainLines.some((line) => line.includes("Mermaid diagram not rendered")));
-		});
-
-		it("keeps Kitty image rows empty so a styled message does not overwrite the image", () => {
-			const imageSequence = "\x1b_Ga=T,f=100,c=40,r=3;encoded-image\x1b\\";
-			const markdown = new Markdown(
-				"Before\n\n```mermaid\nflowchart LR\nA --> B\n```\n\nAfter",
-				1,
-				0,
-				defaultMarkdownTheme,
-				{ bgColor: (line) => `\x1b[48;2;17;34;51m${line}\x1b[49m` },
-				{ renderCodeBlock: () => ({ type: "rendered", lines: [imageSequence, "", ""] }) },
-			);
-
-			const lines = markdown.render(40);
-			const imageRow = lines.indexOf(imageSequence);
-			assert.ok(imageRow >= 0);
-			assert.deepStrictEqual(lines.slice(imageRow, imageRow + 3), [imageSequence, "", ""]);
-			assert.ok(lines.some((line) => line.includes("After") && line.includes("\x1b[48;2;17;34;51m")));
-		});
-	});
-
 	describe("Block reuse", () => {
 		afterEach(() => resetCapabilitiesCache());
 
@@ -440,6 +385,36 @@ describe("Markdown component", () => {
 			const lines = markdown.render(24).map((line) => stripAnsi(line).trimEnd());
 
 			assert.deepStrictEqual(lines, ["- │ alpha beta gamma", "  │ delta epsilon zeta"]);
+		});
+
+		it("should keep the quote color after list bullets inside blockquotes", async () => {
+			const quoteColor = 0x123456;
+			const theme: MarkdownTheme = {
+				...defaultMarkdownTheme,
+				// Use basic wrappers that do not automatically reopen the outer color after nested resets.
+				quote: (text) => `\x1b[38;2;18;52;86m${text}\x1b[39m`,
+				listBullet: (text) => `\x1b[38;2;129;162;190m${text}\x1b[39m`,
+			};
+
+			setCapabilities({ images: null, trueColor: true, hyperlinks: false });
+			const terminal = new VirtualTerminal(30, 10);
+			const tui: TUI = new TuiMainScreen(terminal);
+			tui.addChild(new Markdown("> - alpha beta gamma delta epsilon\n> 1. one two", 0, 0, theme));
+			tui.start();
+
+			try {
+				await terminal.waitForRender();
+				const viewport = terminal.getViewport();
+				for (const word of ["alpha", "delta", "one"]) {
+					const row = viewport.findIndex((line) => line.includes(word));
+					assert.notStrictEqual(row, -1, `Missing ${word}: ${JSON.stringify(viewport)}`);
+					const col = viewport[row].indexOf(word);
+					assert.strictEqual(getCell(terminal, row, col).getFgColor(), quoteColor, `Wrong color for ${word}`);
+				}
+			} finally {
+				tui.stop();
+				resetCapabilitiesCache();
+			}
 		});
 
 		it("should render and wrap code blocks inside list items", () => {
@@ -1580,6 +1555,26 @@ bar`,
 			// Blockquotes should NOT have the default message color (magenta)
 			assert.ok(!fooLine?.includes("\x1b[35m"), `Foo line should NOT have magenta color: ${fooLine}`);
 			assert.ok(!barLine?.includes("\x1b[35m"), `bar line should NOT have magenta color: ${barLine}`);
+		});
+
+		// Regression test for https://github.com/earendil-works/pi/issues/12663
+		it("should not apply the default message color to HTML and LaTeX blocks inside blockquotes", () => {
+			const markdown = new Markdown(
+				"> <div>html</div>\n\n> $$\n> latex\n> $$",
+				0,
+				0,
+				defaultMarkdownTheme,
+				{ color: (text) => chalk.magenta(text) },
+				{ renderLatex: false },
+			);
+
+			const lines = markdown.render(80);
+			for (const word of ["html", "latex"]) {
+				const line = lines.find((candidate) => candidate.includes(word));
+				assert.ok(line, `Missing ${word} line: ${JSON.stringify(lines)}`);
+				assert.ok(line.includes("\x1b[3m"), `${word} line should have the quote italic: ${line}`);
+				assert.ok(!line.includes("\x1b[35m"), `${word} line should NOT have magenta color: ${line}`);
+			}
 		});
 
 		it("should apply consistent styling to explicit multiline blockquote", () => {

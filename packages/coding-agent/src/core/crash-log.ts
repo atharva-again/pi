@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir, VERSION } from "../config.ts";
 import type { Extension } from "./extensions/types.ts";
@@ -7,7 +7,8 @@ import { isSyntheticPath } from "./source-info.ts";
 export interface CrashRecord {
 	timestamp: string;
 	version: string;
-	kind: "uncaught_exception" | "fatal_error";
+	/** `terminal_lost`: pi exited because its terminal went away. Not a pi bug; recorded so the next start can say why pi disappeared. */
+	kind: "uncaught_exception" | "fatal_error" | "terminal_lost";
 	message: string;
 	stack: string | null;
 	sessionFile: string | null;
@@ -159,4 +160,12 @@ export function takeUnnotifiedCrash(path = crashLogPath(), now = Date.now()): Cr
 		// Showing the notice again is harmless.
 	}
 	return crash;
+}
+
+export function clearCrashLog(path = crashLogPath()): void {
+	try {
+		rmSync(path, { force: true });
+	} catch {
+		// The records can be attached again if cleanup fails.
+	}
 }

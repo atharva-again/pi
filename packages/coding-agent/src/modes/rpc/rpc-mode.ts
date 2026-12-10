@@ -29,7 +29,7 @@ import {
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { writeDiagnosticsToStderr } from "../diagnostics-stderr.ts";
 import { type Theme, theme } from "../interactive/theme/theme.ts";
-import { toRpcEvent } from "../json-event.ts";
+import { toJsonEvent } from "../json-event.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
 import type {
 	RpcCommand,
@@ -328,7 +328,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		unsubscribe?.();
 		unsubscribeBackpressure?.();
 		unsubscribe = session.subscribe((event) => {
-			output(toRpcEvent(event));
+			output(toJsonEvent(event));
 			if (event.type === "agent_settled") {
 				checkShutdownRequested();
 			}
@@ -372,17 +372,6 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				output({ type: "extension_error", extensionPath: err.extensionPath, event: err.event, error: err.error });
 			},
 		});
-		unsubscribe?.();
-		unsubscribeBackpressure?.();
-		unsubscribe = session.subscribe((event) => {
-			output(toRpcEvent(event));
-			if (event.type === "agent_settled") {
-				checkShutdownRequested();
-			}
-		});
-		unsubscribeBackpressure = session.agent.subscribe(async () => {
-			await waitForRawStdoutBackpressure();
-		});
 	};
 
 	const registerSignalHandlers = (): void => {
@@ -391,7 +380,7 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 		for (const signal of signals) {
 			const exitCode = signal === "SIGHUP" ? 129 : 143;
 			// Handlers stay registered until exit: without one, a signal during shutdown would kill
-			// the process before dispose() finishes (for example a pending credential refresh).
+			// the process before dispose() finishes (for example a pending MCP token refresh).
 			process.on(signal, () => {
 				signalCount++;
 				killTrackedDetachedChildren();
@@ -448,18 +437,12 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 			}
 
 			case "steer": {
-				const disposition = await session.steer(command.message, command.images, {
-					source: "rpc",
-					documents: command.documents,
-				});
+				const disposition = await session.steer(command.message, command.images, { source: "rpc" });
 				return success(id, "steer", { disposition });
 			}
 
 			case "follow_up": {
-				const disposition = await session.followUp(command.message, command.images, {
-					source: "rpc",
-					documents: command.documents,
-				});
+				const disposition = await session.followUp(command.message, command.images, { source: "rpc" });
 				return success(id, "follow_up", { disposition });
 			}
 

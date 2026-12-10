@@ -105,7 +105,7 @@ export const MatchStore = local("game.match-store", {
 
 ```ts
 host.serve(MatchStore, ({ match }, self) => {
-	const score = self.state(ScoreDoc);
+	const score = self.document(ScoreDoc);
 	const paddle = self.events<Static<typeof Paddle>>();
 	return {
 		score,
@@ -299,7 +299,7 @@ Decision "Call windows only for untrusted links" (§3, "Calls"):
 - **Consumer-to-provider events.** Inputs go up as calls; freshness is the client's outbox (section 7).
 - **Netcode policy:** sample and frame numbers, interpolation, prediction, confirmations, retransmission and stalls
   are the game's.
-- **Unreliable transport** (WebTransport datagrams, WebRTC between frames): later; the transport and tunnel must pass QUIC.
+- **Unreliable transport** (WebTransport datagrams, WebRTC between frames): later; Radius and the tunnel must pass QUIC.
 
 ## 5. Design changes on approval
 

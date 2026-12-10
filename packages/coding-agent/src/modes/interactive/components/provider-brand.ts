@@ -1,6 +1,4 @@
-/**
- * Animated brand styles for the names of preferred providers in selectors. Selectors apply them to the selected row only.
- */
+/** Animated brand style for OpenRouter, applied to its selected row in provider selectors. */
 
 import { foregroundAnsi, mixColors, parseColor, type TUI } from "@earendil-works/pi-tui";
 import { theme } from "../theme/theme.ts";

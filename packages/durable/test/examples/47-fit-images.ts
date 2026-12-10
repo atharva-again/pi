@@ -11,7 +11,7 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { obj } from "@earendil-works/pi-schema";
 import { createFitImagesExtension, fitImage } from "../../src/images/fit.ts";
-import { createNodePhotonImages } from "../../src/images/node.ts";
+import { createNodePiImages } from "../../src/images/pi-images/node.ts";
 import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage, UserEntry } from "../../src/index.ts";
 import { imageLimits } from "../../src/tools/index.ts";
 
@@ -66,8 +66,9 @@ faux.setResponses([
 	fauxAssistantMessage([fauxText("Both look grey.")]),
 ]);
 
-// One processor (Photon, in a worker thread) for the extension and the host's own input.
-const images = await createNodePhotonImages();
+// One processor (pi-images, on this thread: its instance goes a second after the last image) for the extension and
+// the host's own input.
+const images = await createNodePiImages({ worker: false });
 const screenshot = defineTool({
 	name: "screenshot",
 	description: "Take a screenshot",
@@ -102,23 +103,12 @@ for (const entry of [...(await root.entries({}, 20, undefined, context)).items].
 		for (const item of content)
 			console.log(
 				"user:",
-				item.type === "image"
-					? size(item)
-					: item.type === "text"
-						? JSON.stringify(item.text)
-						: JSON.stringify(item),
+				item.type === "image" ? size(item) : item.type === "document" ? item.type : JSON.stringify(item.text),
 			);
 	}
 	if (message?.role === "toolResult") {
 		for (const item of (message as ToolResultMessage).content)
-			console.log(
-				"tool result:",
-				item.type === "image"
-					? size(item)
-					: item.type === "text"
-						? JSON.stringify(item.text)
-						: JSON.stringify(item),
-			);
+			console.log("tool result:", item.type === "image" ? size(item) : JSON.stringify(item.text));
 	}
 }
 await harness.close(context);

@@ -147,7 +147,7 @@ describe("pi-messages", () => {
 		expect(message.providerThinkingLevel).toBe("high");
 		expect(message.model).toBe("auto");
 		expect(message.responseModel).toBe("claude-opus-5-5");
-		expect(message.provider).toBe("test-provider");
+		expect(message.provider).toBe("radius");
 		expect(message.content).toEqual([
 			{ type: "text", text: "Hello", textSignature: undefined },
 			{ type: "toolCall", id: "call_1", name: "read", arguments: { path: "a.txt" } },

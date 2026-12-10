@@ -484,7 +484,7 @@
           }
 
           // Apply filter mode
-          const isSettingsEntry = ['label', 'custom', 'context_edit', 'model_change', 'thinking_level_change', 'work_duration'].includes(entry.type);
+          const isSettingsEntry = ['label', 'custom', 'context_edit', 'model_change', 'thinking_level_change'].includes(entry.type);
           let passesFilter = true;
 
           switch (filterMode) {
@@ -1044,7 +1044,7 @@
             '</div>';
         };
 
-// Calls this tool made to other tools, recorded without results.
+        // Calls this tool made to other tools (for example from a codemode script), recorded without results.
         const renderNestedCalls = () => {
           const nested = result?.nestedCalls;
           if (!nested || !Array.isArray(nested.calls) || nested.calls.length === 0) return '';
@@ -1220,93 +1220,10 @@
         URL.revokeObjectURL(url);
       }
 
-      /**
-       * Build a shareable URL for a specific message.
-       * URL format: base?gistId&leafId=<leafId>&targetId=<entryId>
-       */
-      function buildShareUrl(entryId) {
-        // Check for injected base URL (used when loaded in iframe via srcdoc)
-        const baseUrlMeta = document.querySelector('meta[name="pi-share-base-url"]');
-        const baseUrl = baseUrlMeta ? baseUrlMeta.content : window.location.href.split('?')[0];
-
-        const url = new URL(window.location.href);
-        // Find the gist ID (first query param without value, e.g., ?abc123)
-        const gistId = Array.from(url.searchParams.keys()).find(k => !url.searchParams.get(k));
-
-        // Build the share URL
-        const params = new URLSearchParams();
-        params.set('leafId', currentLeafId);
-        params.set('targetId', entryId);
-
-        // If we have an injected base URL (iframe context), use it directly
-        if (baseUrlMeta) {
-          return `${baseUrl}&${params.toString()}`;
-        }
-
-        // Otherwise build from current location (direct file access)
-        url.search = gistId ? `?${gistId}&${params.toString()}` : `?${params.toString()}`;
-        return url.toString();
-      }
-
-      /**
-       * Copy text to clipboard with visual feedback.
-       * Uses navigator.clipboard with fallback to execCommand for HTTP contexts.
-       */
-      async function copyToClipboard(text, button) {
-        let success = false;
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(text);
-            success = true;
-          }
-        } catch (err) {
-          // Clipboard API failed, try fallback
-        }
-
-        // Fallback for HTTP or when Clipboard API is unavailable
-        if (!success) {
-          try {
-            const textarea = document.createElement('textarea');
-            textarea.value = text;
-            textarea.style.position = 'fixed';
-            textarea.style.opacity = '0';
-            document.body.appendChild(textarea);
-            textarea.select();
-            success = document.execCommand('copy');
-            document.body.removeChild(textarea);
-          } catch (err) {
-            console.error('Failed to copy:', err);
-          }
-        }
-
-        if (success && button) {
-          const originalHtml = button.innerHTML;
-          button.innerHTML = '✓';
-          button.classList.add('copied');
-          setTimeout(() => {
-            button.innerHTML = originalHtml;
-            button.classList.remove('copied');
-          }, 1500);
-        }
-      }
-
-      /**
-       * Render the copy-link button HTML for a message.
-       */
-      function renderCopyLinkButton(entryId) {
-        return `<button class="copy-link-btn" data-entry-id="${escapeHtml(entryId)}" title="Copy link to this message">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
-            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
-          </svg>
-        </button>`;
-      }
-
       function renderEntry(entry) {
         const ts = formatTimestamp(entry.timestamp);
         const tsHtml = ts ? `<div class="message-timestamp">${ts}</div>` : '';
         const entryDomId = `entry-${escapeHtml(entry.id)}`;
-        const copyBtnHtml = renderCopyLinkButton(entry.id);
 
         if (entry.type === 'message') {
           const msg = entry.message;
@@ -1321,7 +1238,7 @@
               // Collect images from content array
               const images = Array.isArray(content) ? content.filter(c => c.type === 'image') : [];
               const hasUserContent = skillBlock.userMessage || images.length > 0;
-              let html = `<div class="skill-user-entry" id="${entryDomId}">${copyBtnHtml}${tsHtml}`;
+              let html = `<div class="skill-user-entry" id="${entryDomId}">${tsHtml}`;
 
               // Skill invocation (collapsed by default, click to expand)
               html += `<div class="skill-invocation" onclick="if(window.getSelection().toString())return;this.classList.toggle('expanded')">
@@ -1351,7 +1268,7 @@
             }
 
             // No skill block - normal user message
-            let html = `<div class="user-message" id="${entryDomId}">${copyBtnHtml}${tsHtml}`;
+            let html = `<div class="user-message" id="${entryDomId}">${tsHtml}`;
 
             if (Array.isArray(content)) {
               const images = content.filter(c => c.type === 'image');
@@ -1372,7 +1289,7 @@
           }
 
           if (msg.role === 'assistant') {
-            let html = `<div class="assistant-message" id="${entryDomId}">${copyBtnHtml}${tsHtml}`;
+            let html = `<div class="assistant-message" id="${entryDomId}">${tsHtml}`;
 
             for (const block of msg.content) {
               if (block.type === 'text' && block.text.trim()) {
@@ -1481,6 +1398,29 @@
         const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
         const models = new Set();
 
+        // Counts every usage /session and the footer count: assistant replies, tool results, cache
+        // warming and other usage entries, compactions and branch summaries.
+        function addUsage(usage) {
+          if (!usage) return;
+          tokens.input += usage.input || 0;
+          tokens.output += usage.output || 0;
+          tokens.cacheRead += usage.cacheRead || 0;
+          tokens.cacheWrite += usage.cacheWrite || 0;
+          if (!usage.cost) return;
+          const componentTotal =
+            (usage.cost.input || 0) +
+            (usage.cost.output || 0) +
+            (usage.cost.cacheRead || 0) +
+            (usage.cost.cacheWrite || 0);
+          cost.input += usage.cost.input || 0;
+          cost.output += usage.cost.output || 0;
+          cost.cacheRead += usage.cost.cacheRead || 0;
+          cost.cacheWrite += usage.cost.cacheWrite || 0;
+          // Provider-reported totals can intentionally differ from catalog-estimated components.
+          // Fall back to the component sum for sessions written before cost.total was recorded.
+          cost.total += typeof usage.cost.total === 'number' ? usage.cost.total : componentTotal;
+        }
+
         for (const entry of entryList) {
           if (entry.type === 'message') {
             const msg = entry.message;
@@ -1488,33 +1428,21 @@
             if (msg.role === 'assistant') {
               assistantMessages++;
               if (msg.model) models.add(msg.provider ? `${msg.provider}/${msg.model}` : msg.model);
-              if (msg.usage) {
-                tokens.input += msg.usage.input || 0;
-                tokens.output += msg.usage.output || 0;
-                tokens.cacheRead += msg.usage.cacheRead || 0;
-                tokens.cacheWrite += msg.usage.cacheWrite || 0;
-                if (msg.usage.cost) {
-                  const componentTotal =
-                    (msg.usage.cost.input || 0) +
-                    (msg.usage.cost.output || 0) +
-                    (msg.usage.cost.cacheRead || 0) +
-                    (msg.usage.cost.cacheWrite || 0);
-                  cost.input += msg.usage.cost.input || 0;
-                  cost.output += msg.usage.cost.output || 0;
-                  cost.cacheRead += msg.usage.cost.cacheRead || 0;
-                  cost.cacheWrite += msg.usage.cost.cacheWrite || 0;
-                  // Provider-reported totals can intentionally differ from catalog-estimated components.
-                  // Fall back to the component sum for sessions written before cost.total was recorded.
-                  cost.total += typeof msg.usage.cost.total === 'number' ? msg.usage.cost.total : componentTotal;
-                }
-              }
+              addUsage(msg.usage);
               toolCalls += msg.content.filter(c => c.type === 'toolCall').length;
             }
-            if (msg.role === 'toolResult') toolResults++;
+            if (msg.role === 'toolResult') {
+              toolResults++;
+              addUsage(msg.usage);
+            }
+          } else if (entry.type === 'usage') {
+            addUsage(entry.usage);
           } else if (entry.type === 'compaction') {
             compactions++;
+            addUsage(entry.usage);
           } else if (entry.type === 'branch_summary') {
             branchSummaries++;
+            addUsage(entry.usage);
           } else if (entry.type === 'custom_message') {
             customMessages++;
           }
@@ -1692,16 +1620,6 @@
         // Cached nodes contain their initial presentation; reapply the viewer's toggle states.
         setThinkingExpanded(thinkingExpanded);
         setToolOutputsExpanded(toolOutputsExpanded);
-
-        // Attach click handlers for copy-link buttons
-        messagesEl.querySelectorAll('.copy-link-btn').forEach(btn => {
-          btn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const entryId = btn.dataset.entryId;
-            const shareUrl = buildShareUrl(entryId);
-            copyToClipboard(shareUrl, btn);
-          });
-        });
 
         // Use setTimeout(0) to ensure DOM is fully laid out before scrolling
         setTimeout(() => {

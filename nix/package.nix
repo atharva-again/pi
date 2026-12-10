@@ -17,9 +17,9 @@
 let
   nodejs = nodejs_22;
   packageJson = lib.importJSON (source + "/packages/coding-agent/package.json");
-  # Lockfile root for isolated package and Nix builds. It pins the coding
-  # agent's runtime dependency tree and is kept in sync with package-lock.json
-  # by `npm run check`.
+  # Lockfile root used by the pi.dev installer. It pins the coding agent's
+  # runtime dependency tree and is kept in sync with package-lock.json by
+  # `npm run check`.
   installLock = source + "/packages/coding-agent/install-lock";
   modelCatalogPin = lib.importJSON ./model-catalog.json;
   modelCatalog = fetchurl {
@@ -67,6 +67,8 @@ let
       pack_package packages/ai ai
       pack_package packages/tui tui
       pack_package packages/agent agent
+      pack_package packages/codemode codemode
+      pack_package packages/mcp mcp
       pack_package packages/coding-agent coding-agent
 
       runHook postInstall
@@ -80,7 +82,9 @@ let
     packageSourceOverrides = {
       "node_modules/@earendil-works/pi-agent-core" = workspacePackages + "/agent.tgz";
       "node_modules/@earendil-works/pi-ai" = workspacePackages + "/ai.tgz";
+      "node_modules/@earendil-works/pi-codemode" = workspacePackages + "/codemode.tgz";
       "node_modules/@earendil-works/pi-coding-agent" = workspacePackages + "/coding-agent.tgz";
+      "node_modules/@earendil-works/pi-mcp" = workspacePackages + "/mcp.tgz";
       "node_modules/@earendil-works/pi-schema" = workspacePackages + "/schema.tgz";
       "node_modules/@earendil-works/pi-telemetry" = workspacePackages + "/telemetry.tgz";
       "node_modules/@earendil-works/pi-tui" = workspacePackages + "/tui.tgz";

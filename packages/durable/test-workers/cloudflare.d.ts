@@ -1,6 +1,6 @@
 // The parts of the Workers runtime these tests use, typed for the repository's Node program. The tests run in workerd
-// itself (`vitest.config.ts`); full Workers types would conflict with Node's. This declares only the minimal
-// Durable Object base class these tests use.
+// itself (`vitest.config.ts`); full Workers types would conflict with Node's. `DurableObject` itself is declared by
+// packages/codemode/src/cloudflare-modules.d.ts, with an untyped `ctx`.
 
 declare module "cloudflare:workers" {
 	import type { DurableObjectSqliteStorage } from "@earendil-works/chord/sqlite/cloudflare";
@@ -24,11 +24,11 @@ declare module "cloudflare:workers" {
 	export type DurableObjectStub = { readonly id: DurableObjectId };
 	export type DurableObjectNamespace = { newUniqueId(): DurableObjectId; get(id: DurableObjectId): DurableObjectStub };
 
-	export abstract class DurableObject<Env = unknown> {
-		constructor(ctx: DurableObjectState, env: Env);
-	}
-
-	export const env: { readonly SESSIONS: DurableObjectNamespace };
+	export const env: {
+		readonly SESSIONS: DurableObjectNamespace;
+		/** A 4000x3000 JPEG, made in Node by vitest.config.ts. */
+		readonly PHOTO: { fetch(url: string): Promise<Response> };
+	};
 }
 
 declare module "cloudflare:test" {
