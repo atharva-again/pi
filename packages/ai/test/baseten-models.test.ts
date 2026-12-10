@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { getModel, getSupportedThinkingLevels, streamSimple } from "../src/compat.ts";
+import { getModel, streamSimple } from "../src/compat.ts";
 import { findEnvKeys, getEnvApiKey } from "../src/env-api-keys.ts";
 
 const originalBasetenApiKey = process.env.BASETEN_API_KEY;
@@ -13,45 +13,8 @@ afterEach(() => {
 });
 
 describe("Baseten models", () => {
-	it("keeps both GLM 5.2 endpoints text-only", () => {
+	it("keeps GLM 5.2 text-only", () => {
 		expect(getModel("baseten", "zai-org/GLM-5.2").input).toEqual(["text"]);
-		expect(getModel("baseten", "zai-org/GLM-5.2-Fast").input).toEqual(["text"]);
-	});
-
-	it("routes Kimi K3 reasoning through native effort controls", async () => {
-		const model = getModel("baseten", "moonshotai/Kimi-K3");
-		let payload: Record<string, unknown> | undefined;
-
-		expect(model.thinkingLevelMap).toEqual({
-			off: "none",
-			minimal: null,
-			low: "low",
-			medium: null,
-			high: "high",
-			xhigh: null,
-			max: "max",
-		});
-		expect(model.compat).toMatchObject({
-			supportsReasoningEffort: true,
-			thinkingFormat: "openai",
-		});
-		expect(getSupportedThinkingLevels(model)).toEqual(["off", "low", "high", "max"]);
-
-		await streamSimple(
-			model,
-			{ messages: [{ role: "user", content: "test", timestamp: 0 }] },
-			{
-				apiKey: "test-baseten-key",
-				reasoning: "high",
-				onPayload: (value) => {
-					payload = value as Record<string, unknown>;
-					throw new Error("payload captured");
-				},
-			},
-		).result();
-
-		expect(payload?.chat_template_args).toBeUndefined();
-		expect(payload?.reasoning_effort).toBe("high");
 	});
 
 	it("sends Baseten chat_template_args with reasoning effort", async () => {

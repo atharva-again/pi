@@ -14,6 +14,7 @@ import { deepseekProvider } from "./deepseek.ts";
 import { fireworksProvider } from "./fireworks.ts";
 import { githubCopilotProvider } from "./github-copilot.ts";
 import { googleProvider } from "./google.ts";
+import { googleAiUltraProvider } from "./google-ai-ultra.ts";
 import { googleVertexProvider } from "./google-vertex.ts";
 import { groqProvider } from "./groq.ts";
 import { huggingfaceProvider } from "./huggingface.ts";
@@ -44,6 +45,8 @@ import { xiaomiTokenPlanCnProvider } from "./xiaomi-token-plan-cn.ts";
 import { xiaomiTokenPlanSgpProvider } from "./xiaomi-token-plan-sgp.ts";
 import { zaiProvider } from "./zai.ts";
 import { zaiCodingCnProvider } from "./zai-coding-cn.ts";
+
+export { googleAiUltraProvider };
 
 /** Providers present in the generated catalog. */
 export type BuiltinProvider = keyof typeof MODELS;
@@ -128,7 +131,10 @@ export function getAllBuiltinModels<TProvider extends BuiltinProvider>(provider:
 	return [...getBuiltinModels(provider), ...getBuiltinImageModels(provider), ...getBuiltinClassifierModels(provider)];
 }
 
-/** All built-in providers, freshly constructed. */
+/**
+ * All built-in providers, freshly constructed, except `google-ai-ultra`, which needs the app's own Google client
+ * (see `googleAiUltraProvider`).
+ */
 export function builtinProviders(): Provider[] {
 	return [
 		amazonBedrockProvider(),

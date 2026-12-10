@@ -257,11 +257,6 @@
       "description": "Show the condensed changelog after update; use /changelog for the full changelog.",
       "default": false
     },
-    "enableInstallTelemetry": {
-      "type": "boolean",
-      "description": "Send an anonymous version and update ping after changelog-detected updates.",
-      "default": true
-    },
     "enableAnalytics": {
       "type": "boolean",
       "description": "Opt in to analytics data sharing.",
@@ -622,6 +617,31 @@
           "type": "boolean",
           "description": "Show a notice when a provider drops reasoning items from a request.",
           "default": false
+        }
+      }
+    },
+    "codemode": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "on"
+            },
+            {
+              "type": "string",
+              "const": "only"
+            }
+          ],
+          "description": "How codemode presents tools. \"on\" keeps direct tools declared and annotates tools callable from scripts; codemode lists only tools without direct exposure. \"only\" lists every script-callable tool in codemode and does not declare active direct tools.",
+          "default": "on"
+        },
+        "inlineBudget": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Estimated tokens available for inline codemode tool declarations.",
+          "default": 0
         }
       }
     },

@@ -12,8 +12,8 @@ describe("getResourcePathKey", () => {
 	it("folds file path casing on Windows but keeps synthetic identifiers unchanged", () => {
 		Object.defineProperty(process, "platform", { value: "win32" });
 		expect(getResourcePathKey("C:\\Users\\Me\\ext.ts")).toBe(getResourcePathKey("c:\\users\\me\\ext.ts"));
-		expect(getResourcePathKey("builtin:MyExtension")).toBe("builtin:MyExtension");
-		expect(getResourcePathKey("builtin:MyExtension")).not.toBe(getResourcePathKey("builtin:myextension"));
+		expect(getResourcePathKey("builtin:MCP")).toBe("builtin:MCP");
+		expect(getResourcePathKey("builtin:MCP")).not.toBe(getResourcePathKey("builtin:mcp"));
 		expect(getResourcePathKey("<inline:Name>")).toBe("<inline:Name>");
 	});
 });

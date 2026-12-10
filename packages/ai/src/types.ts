@@ -3,6 +3,7 @@ import type { AnthropicOptions } from "./api/anthropic-messages.ts";
 import type { AzureOpenAIResponsesOptions } from "./api/azure-openai-responses.ts";
 import type { BedrockOptions } from "./api/bedrock-converse-stream.ts";
 import type { GoogleOptions } from "./api/google-generative-ai.ts";
+import type { GoogleInteractionsOptions } from "./api/google-interactions.ts";
 import type { GoogleVertexOptions } from "./api/google-vertex.ts";
 import type { MistralOptions } from "./api/mistral-conversations.ts";
 import type { OpenAICodexResponsesOptions } from "./api/openai-codex-responses.ts";
@@ -73,11 +74,12 @@ export type KnownApi =
 	| "bedrock-converse-stream"
 	| "google-generative-ai"
 	| "google-vertex"
+	| "google-interactions"
 	| "pi-messages";
 
 export type Api = KnownApi | (string & {});
 
-export type KnownImageApi = "openrouter-images";
+export type KnownImageApi = "openrouter-chat-images" | "openrouter-images" | "pi-image";
 
 export type ImageApi = KnownImageApi | (string & {});
 
@@ -85,7 +87,8 @@ export type KnownClassifierApi =
 	| "typesafe-system-one"
 	| "cloudflare-workers-ai-system-one"
 	| "llama-cpp-classify"
-	| "openai-decisions";
+	| "openai-decisions"
+	| "pi-decision";
 
 export type ClassifierApi = KnownClassifierApi | (string & {});
 
@@ -94,6 +97,7 @@ export type KnownProvider =
 	| "ant-ling"
 	| "anthropic"
 	| "google"
+	| "google-ai-ultra"
 	| "google-vertex"
 	| "openai"
 	| "azure"
@@ -307,6 +311,7 @@ export interface ApiOptionsMap {
 	"azure-openai-responses": AzureOpenAIResponsesOptions;
 	"google-generative-ai": GoogleOptions;
 	"google-vertex": GoogleVertexOptions;
+	"google-interactions": GoogleInteractionsOptions;
 	"mistral-conversations": MistralOptions;
 	"bedrock-converse-stream": BedrockOptions;
 	"pi-messages": PiMessagesOptions;
@@ -373,9 +378,17 @@ export interface ClassifierOptions extends ProviderRequestOptions<ClassifierMode
 	 * APIs that cannot apply it ignore it.
 	 */
 	temperature?: number;
+	/** Optional session identifier. */
+	sessionId?: string;
 }
 
 export interface ImagesOptions extends ProviderRequestOptions<ImageModel<ImageApi>> {
+	/** Desired aspect ratio, e.g. `"1:1"`, `"16:9"`, `"4:3"`, `"9:16"`. Sent to the provider unchanged; supported values depend on the model. */
+	aspectRatio?: string;
+	/** Desired resolution, e.g. `"1K"`, `"2K"`, `"4K"`. Sent to the provider unchanged; supported values depend on the model. */
+	size?: string;
+	/** Optional session identifier. */
+	sessionId?: string;
 	/**
 	 * Optional metadata to include in API requests.
 	 * Providers extract the fields they understand and ignore the rest.
@@ -488,6 +501,12 @@ export interface Usage {
 	 * providers that expose a reasoning breakdown; left undefined by providers that don't.
 	 */
 	reasoning?: number;
+	/**
+	 * Image output tokens, when the provider reports them. This is a subset of `output`,
+	 * like `reasoning`; the rest of `output` is text and reasoning. Left undefined by
+	 * providers that don't report the split.
+	 */
+	imageOutput?: number;
 	totalTokens: number;
 	cost: {
 		/** Catalog-derived input cost. */
@@ -634,7 +653,7 @@ export interface AssistantMessage {
 	durationMs?: number;
 }
 
-/** A tool call that another tool made while it ran. */
+/** A tool call that another tool made while it ran, for example from a codemode script. */
 export interface NestedToolCallRecord {
 	id: string;
 	name: string;
@@ -874,6 +893,14 @@ export interface BaseModel<TApi extends string> {
 	inputLimits?: ModelInputLimits;
 	cost: ModelCost;
 	headers?: Record<string, string>;
+	/**
+	 * Place among similar matches in model lists and fuzzy model lookups. Lower sorts first; unset is 0.
+	 * One scale across all providers: lookups compare it between models of different providers.
+	 * Providers set it to demote secondary entries, such as llama.cpp's cached copy of a preset's model file.
+	 */
+	rank?: number;
+	/** Short note that model lists show next to the model and search, such as "preset" or "hf cache". */
+	label?: string;
 }
 
 /** Chat model: usable with `stream()` and friends. */

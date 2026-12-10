@@ -1,5 +1,6 @@
 import { withTelemetry } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
 	CompactionTask,
 	defineTask,
@@ -18,6 +19,7 @@ import {
 	type TelemetryContext,
 } from "@earendil-works/pi-telemetry";
 import { describe, expect, it, vi } from "vitest";
+import { createCodemodeTool } from "../src/codemode/codemode.ts";
 import { type ChatSetup, chatSetup, waitFor } from "./chat-support.ts";
 import { addHooks, addTask, addTool } from "./harness-support.ts";
 import { ControlledStorage, context, flush, onValue } from "./session-support.ts";
@@ -935,6 +937,68 @@ describe("Durable telemetry", () => {
 		expect(JSON.stringify(telemetry.getSpans())).not.toContain("private-async-listener-error");
 		observation.detach();
 		await harness.close(context);
+	});
+
+	it("emits replay for a codemode journal result without rerunning its nested tool", async () => {
+		const setup = chatSetup();
+		const telemetry = new InMemoryTelemetryContext();
+		const storage = new ControlledStorage();
+		const sandbox = new CodemodeSandbox({ memoryLimitBytes: 64 * 1024 * 1024 });
+		let runs = 0;
+		let recover = false;
+		const reached = Promise.withResolvers<void>();
+		addTool(setup.registry, createCodemodeTool({ sandbox, models: false }));
+		addTool(
+			setup.registry,
+			defineTool({
+				name: "once",
+				description: "once",
+				parameters: obj({}),
+				execute: async () => {
+					runs++;
+					return { output: [] };
+				},
+			}),
+		);
+		addTool(
+			setup.registry,
+			defineTool({
+				name: "hold",
+				description: "hold",
+				replay: "safe",
+				parameters: obj({}),
+				execute: async (_args, _api, ctx) => {
+					if (!recover) {
+						reached.resolve();
+						await aborted(ctx.abortSignal!);
+					}
+					return { output: [] };
+				},
+			}),
+		);
+		setup.faux.setResponses([
+			toolReply("codemode", { code: "await tools.once({}); await tools.hold({});" }),
+			fauxAssistantMessage("done"),
+		]);
+		let { harness } = await openTracked(storage, setup, telemetry);
+		const root = await harness.root(context);
+		const submission = await root.submit({ type: "input", content: "run" }, context);
+		await reached.promise;
+		await harness.close(context);
+		recover = true;
+		({ harness } = await openTracked(storage.reopen(), setup, telemetry));
+		await (await harness.submission(submission.id, context))!.wait(context);
+		await harness.waitForIdle(context);
+		await waitFor(() => telemetry.getSpans().every((span) => span.settled));
+		expect(runs).toBe(1);
+		expect(
+			telemetry
+				.getSpans()
+				.flatMap((span) => span.events)
+				.filter((event) => event.name === "pi.durable.replay"),
+		).toContainEqual({ name: "pi.durable.replay", attributes: { "tool.name": "once" } });
+		await harness.close(context);
+		await sandbox.close();
 	});
 
 	it("reports telemetry adapters that throw while a commit is published, and the commit stands", async () => {

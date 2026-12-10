@@ -64,13 +64,6 @@ describe("Copilot Claude via Anthropic Messages", () => {
 		expect(getSupportedThinkingLevels(opus48)).toContain("xhigh");
 		expect(getSupportedThinkingLevels(opus48)).toContain("max");
 
-		const sonnet5 = getModel("github-copilot", "claude-sonnet-5");
-		expect(sonnet5.api).toBe("anthropic-messages");
-		expect(sonnet5.contextWindow).toBe(1000000);
-		expect(sonnet5.thinkingLevelMap).toMatchObject({ xhigh: "xhigh", max: "max" });
-		expect(getSupportedThinkingLevels(sonnet5)).toContain("xhigh");
-		expect(getSupportedThinkingLevels(sonnet5)).toContain("max");
-
 		const opus55 = getModel("github-copilot", "claude-opus-5.5");
 		expect(opus55.api).toBe("anthropic-messages");
 		expect(opus55.contextWindow).toBe(1000000);

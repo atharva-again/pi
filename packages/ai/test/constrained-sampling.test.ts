@@ -285,13 +285,14 @@ describe("constrained tool sampling", () => {
 		});
 	});
 
-	it("drops foreign item ids when replaying gateway history as custom Responses items", () => {
+	// earendil-works/radius#115: a gateway forwards another model's history as a foreign provider.
+	it("drops foreign item ids when replaying grammar calls as custom Responses items", () => {
 		const context = normalizeContext({
 			messages: [
 				{
 					role: "assistant",
 					api: "pi-messages",
-					provider: "test-gateway",
+					provider: "radius",
 					model: "gpt-other",
 					content: [{ type: "toolCall", id: "call_1|ctc_1", name: "sample_tool", arguments: { payload: "abc" } }],
 					usage: makeUsage(),

@@ -34,7 +34,7 @@ describe("AgentSession work duration entries", () => {
 		mkdirSync(tempDir, { recursive: true });
 		vi.useFakeTimers();
 
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-5-5")!;
 		const agent = new Agent({
 			initialState: {
 				model,

@@ -1,7 +1,7 @@
 import { Marked, type Token, Tokenizer, type TokenizerExtension, type Tokens, type TokensList } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 import { renderLatex } from "../latex.ts";
-import { getCapabilities, getKittyImagePlacementRows, hyperlink, isImageLine } from "../terminal-image.ts";
+import { getCapabilities, hyperlink, isImageLine } from "../terminal-image.ts";
 import type { Component } from "../tui.ts";
 import { applyBackgroundToLine, cjkPunctuationRegex, flattenLines, visibleWidth, wrapTextWithAnsi } from "../utils.ts";
 
@@ -292,10 +292,10 @@ export interface MarkdownOptions {
 	preserveBackslashEscapes?: boolean;
 	/** Transform source Markdown before parsing, with the exact width available for content. */
 	transform?: (markdown: string, availableWidth: number) => string;
-	/** Replace a top-level fenced code block with custom terminal lines. */
-	renderCodeBlock?: MarkdownCodeBlockRenderer;
 	/** Render supported LaTeX math expressions as Unicode text (default: true). */
 	renderLatex?: boolean;
+	/** Render a code block with a custom renderer before the default terminal formatting. */
+	renderCodeBlock?: MarkdownCodeBlockRenderer;
 }
 
 export type MarkdownCodeBlockRenderResult =
@@ -470,21 +470,13 @@ export class Markdown implements Component {
 		const rightMargin = " ".repeat(this.paddingX);
 		const bgFn = this.defaultTextStyle?.bgColor;
 		const lines: string[] = [];
-		let reservedImageRows = 0;
 		// Image lines skip wrapping, so split them here: hard breaks after an image must stay separate rows.
-		const tokenLines = this.renderToken(token, contentWidth, nextTokenType, undefined, true).flatMap((line) =>
+		const tokenLines = this.renderToken(token, contentWidth, nextTokenType).flatMap((line) =>
 			isImageLine(line) ? line.split("\n") : [line],
 		);
 		for (const line of tokenLines) {
-			if (reservedImageRows > 0 && line === "") {
-				lines.push("");
-				reservedImageRows--;
-				continue;
-			}
-			reservedImageRows = 0;
 			if (isImageLine(line)) {
 				lines.push(line);
-				reservedImageRows = Math.max(0, (getKittyImagePlacementRows(line) ?? 1) - 1);
 				continue;
 			}
 			for (const wrappedLine of wrapTextWithAnsi(line, contentWidth)) {
@@ -574,6 +566,11 @@ export class Markdown implements Component {
 		return this.defaultStylePrefix;
 	}
 
+	/** Style plain block text with the enclosing context (e.g. a blockquote's), else the default text style. */
+	private applyBlockTextStyle(text: string, styleContext?: InlineStyleContext): string {
+		return styleContext ? styleContext.applyText(text) : this.applyDefaultStyle(text);
+	}
+
 	private getStylePrefix(styleFn: (text: string) => string): string {
 		const sentinel = "\u0000";
 		const styled = styleFn(sentinel);
@@ -651,7 +648,7 @@ export class Markdown implements Component {
 					rendered = latexToken.raw.trim();
 				}
 				for (const line of rendered.split("\n")) {
-					lines.push(this.applyDefaultStyle(line));
+					lines.push(this.applyBlockTextStyle(line, styleContext));
 				}
 				if (nextTokenType && nextTokenType !== "space") {
 					lines.push("");
@@ -675,7 +672,7 @@ export class Markdown implements Component {
 							highlighted = this.theme.highlightCode(token.text, token.lang);
 							this.blockHighlightedCode?.set(key, highlighted);
 						}
-						for (const hlLine of highlighted) {
+						for (const hlLine of highlighted ?? []) {
 							lines.push(`${indent}${hlLine}`);
 						}
 					} else {
@@ -787,7 +784,7 @@ export class Markdown implements Component {
 			case "html":
 				// Render HTML as plain text (escaped for terminal), without its comments
 				if ("raw" in token && typeof token.raw === "string") {
-					lines.push(this.applyDefaultStyle(stripHtmlComments(token.raw).trim()));
+					lines.push(this.applyBlockTextStyle(stripHtmlComments(token.raw).trim(), styleContext));
 				}
 				break;
 
@@ -956,7 +953,7 @@ export class Markdown implements Component {
 					: "- ";
 			const taskMarker = item.task ? `[${item.checked ? "x" : " "}] ` : "";
 			const marker = bullet + taskMarker;
-			const firstPrefix = indent + this.theme.listBullet(marker);
+			const firstPrefix = indent + this.theme.listBullet(marker) + (styleContext?.stylePrefix ?? "");
 			const continuationPrefix = indent + " ".repeat(visibleWidth(marker));
 			const itemWidth = Math.max(1, width - visibleWidth(firstPrefix));
 			let renderedAnyLine = false;

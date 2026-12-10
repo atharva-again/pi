@@ -104,7 +104,7 @@ export type SubmissionDraft = {
 			 * take back, such as another agent's message. `Submission.abort()` withdraws it either way.
 			 */
 			readonly onAbort?: "withdraw" | "keep";
-			/** Place the input as this entry; default `pi.user` without data. The kind must not start with `pi.`. */
+			/** Place the input as this entry; default `pi.user` without data. `pi.` kinds are reserved for pi core. */
 			readonly entry?: InputEntry;
 	  }
 	| {
@@ -212,7 +212,7 @@ export type ToolDiagnostic = {
 
 /**
  * What a tool returns, on three channels: `output` for the model, `structuredOutput` for programs that call the tool
- * (`executeTool()` callers), and `details` for UIs.
+ * (`executeTool()` callers, code mode scripts), and `details` for UIs.
  */
 export type ToolExecutionResult<TDetails extends JsonValue = JsonValue> = {
 	/** For the model. Omitted: the retained `output()` text. */
@@ -427,6 +427,11 @@ export type ToolRegistration<
 	TDetails extends JsonValue = JsonValue,
 	C extends JsonValue = JsonValue,
 > = Tool<TParameters> & {
+	/**
+	 * The tool's own code-mode namespace, over its extension's: an extension whose tools fall into several namespaces
+	 * (one per MCP server) declares each with its tools.
+	 */
+	readonly namespace?: ToolNamespace;
 	/** Whether an interrupted execution may rerun on recovery. Default `unsafe`. */
 	readonly replay?: "safe" | "unsafe";
 	/** Default: the settings' `toolExecution`. One sequential call makes its whole round sequential. */
@@ -443,8 +448,9 @@ export type ToolRegistration<
 	 */
 	readonly structuredOutputSchema?: object;
 	/**
-	 * Who may call the tool: the model, other tools through `executeTool()`, or both (default). An orchestrating tool can
-	 * use `["model"]` so other tools cannot start it; a helper tool can use `["tools"]` to keep it from the model.
+	 * Who may call the tool: the model, other tools through `executeTool()`, or both (default). A code mode tool is
+	 * `["model"]`, so scripts cannot start scripts; tools behind code mode, such as MCP tools, can be `["tools"]`, so the
+	 * model is never offered them.
 	 */
 	readonly callers?: readonly ("model" | "tools")[];
 	/**
@@ -501,8 +507,20 @@ export type Wrap<Tool extends ToolRegistration = ToolRegistration> =
 	| { readonly kind: "section"; readonly section: string; wrap(section: PromptSection<Tool>): PromptSection<Tool> };
 
 /** Named bundle of code; installed in a registry and selected by conversations by name. */
+/**
+ * A named group of tools for code mode: the extension that brings the tools declares it. `description` is one line,
+ * shown in the `codemode` prompt section; `instructions` is the longer how-to, returned only by `describeNamespace()`;
+ * `searchTools()` searches both.
+ */
+export type ToolNamespace = { readonly name: string; readonly description: string; readonly instructions?: string };
+
 export interface Extension<Tool extends ToolRegistration = ToolRegistration> {
 	readonly name: string;
+	/**
+	 * The code-mode namespace of this extension's tools (a tool named by several extensions belongs to the first). The
+	 * `codemode` section lists it while the extension is selected, also before it has any tools.
+	 */
+	readonly namespace?: ToolNamespace;
 	readonly tools?: readonly Tool[];
 	readonly sections?: readonly PromptSection<Tool>[];
 	readonly hooks?: readonly HookRegistration[];

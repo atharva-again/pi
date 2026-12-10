@@ -121,6 +121,7 @@ import {
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
+import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import { type BashExecutionMessage, type CustomMessage, convertToLlm } from "./messages.ts";
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
@@ -152,7 +153,6 @@ import {
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
 } from "./system-prompt.ts";
-import { createToolNameMatcher } from "./tool-name-matcher.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
 import { createToolDefinitionFromAgentTool } from "./tools/tool-definition-wrapper.ts";
@@ -299,7 +299,9 @@ export interface AgentSessionConfig {
 	defaultToolModifiers?: string[];
 	/**
 	 * Optional allowlist of tool names or patterns (`*` matches any characters). When provided, only
-	 * matching tools are exposed. An empty list exposes no tools.
+	 * matching tools are exposed. A non-empty list without `mcp__` entries also keeps MCP tools
+	 * registered for codemode and tool_search; only tool_search can declare them. An empty list
+	 * exposes no tools.
 	 */
 	allowedToolNames?: string[];
 	/** Optional denylist of tool names or patterns. When provided, matching tools are not exposed. */
@@ -392,6 +394,28 @@ function estimateMessagesTokens(messages: AgentMessage[]): number {
 	return tokens;
 }
 
+/** Where the leaf moves when the tree is navigated to an entry. */
+export interface TreeNavigationTarget {
+	/** New leaf, or null for the root */
+	newLeafId: string | null;
+	/** Text of a selected user or custom message, put back in the editor */
+	editorText?: string;
+}
+
+/**
+ * Resolve where the leaf moves when navigating the tree to an entry. A user or custom message
+ * moves the leaf to its parent and returns its text for the editor; any other entry becomes the leaf.
+ */
+export function resolveTreeNavigationTarget(entry: SessionEntry): TreeNavigationTarget {
+	if (entry.type === "message" && entry.message.role === "user") {
+		return { newLeafId: entry.parentId, editorText: contentText(entry.message.content, "") };
+	}
+	if (entry.type === "custom_message") {
+		return { newLeafId: entry.parentId, editorText: contentText(entry.content, "") };
+	}
+	return { newLeafId: entry.id };
+}
+
 // ============================================================================
 // AgentSession Class
 // ============================================================================
@@ -456,12 +480,6 @@ export class AgentSession {
 	 */
 	private _failedResponse: AssistantMessage | undefined;
 
-	// Agent work duration tracking for display-only session entries.
-	private _workDurationStartMs: number | undefined = undefined;
-	private _workDurationStartSource: "agent" | "user" | undefined = undefined;
-	private _workDurationEndMs: number | undefined = undefined;
-	private _workDurationHasWork = false;
-
 	// Bash execution state
 	private readonly _bashAbortControllers = new Set<AbortController>();
 	private _pendingBashMessages: BashExecutionMessage[] = [];
@@ -485,9 +503,9 @@ export class AgentSession {
 	private _extensionRunnerRef?: { current?: ExtensionRunner };
 	private _initialActiveToolNames?: string[];
 	/**
-	 * Tools of the restored or reloaded loadout that are not registered yet. They are activated when
-	 * they are registered, and dropped when
-	 * `setActiveToolsByName()` deactivates a tool or the next agent run starts.
+	 * Tools of the restored or reloaded loadout that are not registered yet, such as tools of MCP
+	 * servers that are still connecting. They are activated when they are registered, and dropped when
+	 * `setActiveToolsByName()` deactivates a tool of that loadout or the next agent run starts.
 	 */
 	private _pendingToolNames = new Set<string>();
 	/** The restored or reloaded loadout that `_pendingToolNames` belongs to. */
@@ -496,6 +514,11 @@ export class AgentSession {
 	private _defaultToolModifiers: string[];
 	/** Matches the `--tools` entries: tool names or patterns. */
 	private _allowedTools?: (name: string) => boolean;
+	/**
+	 * Whether the allowlist filters MCP tools: it is empty (`--no-tools`) or names an MCP tool
+	 * (`mcp__*`). Otherwise it keeps MCP tools registered for codemode and tool_search.
+	 */
+	private _allowlistFiltersMcp = false;
 	private _excludedTools?: (name: string) => boolean;
 	private _baseToolsOverride?: Record<string, AgentTool>;
 	private _sessionStartEvent: SessionStartEvent;
@@ -545,6 +568,8 @@ export class AgentSession {
 		this._defaultToolModifiers = config.defaultToolModifiers ?? [];
 		if (config.allowedToolNames) {
 			this._allowedTools = createToolNameMatcher(config.allowedToolNames);
+			this._allowlistFiltersMcp =
+				config.allowedToolNames.length === 0 || config.allowedToolNames.some((entry) => entry.startsWith("mcp__"));
 		}
 		this._excludedTools = config.excludedToolNames ? createToolNameMatcher(config.excludedToolNames) : undefined;
 		this._baseToolsOverride = config.baseToolsOverride;
@@ -1170,52 +1195,7 @@ export class AgentSession {
 	}
 
 	/** Internal handler for agent events - shared by subscribe and reconnect */
-	private _startWorkDuration(startMs: number, source: "agent" | "user"): void {
-		this._workDurationStartMs = startMs;
-		this._workDurationStartSource = source;
-		this._workDurationEndMs = undefined;
-		this._workDurationHasWork = false;
-	}
-
-	private _markWorkDurationEnd(endMs: number): void {
-		if (this._workDurationStartMs === undefined) return;
-		this._workDurationEndMs = endMs;
-		this._workDurationHasWork = true;
-	}
-
-	private _resetWorkDuration(): void {
-		this._workDurationStartMs = undefined;
-		this._workDurationStartSource = undefined;
-		this._workDurationEndMs = undefined;
-		this._workDurationHasWork = false;
-	}
-
-	private _flushWorkDuration(fallbackEndMs: number): boolean {
-		const startedAtMs = this._workDurationStartMs;
-		if (startedAtMs === undefined || !this._workDurationHasWork) {
-			return false;
-		}
-
-		const endedAtMs = this._workDurationEndMs ?? fallbackEndMs;
-		if (!Number.isFinite(startedAtMs) || !Number.isFinite(endedAtMs) || endedAtMs < startedAtMs) {
-			this._resetWorkDuration();
-			return false;
-		}
-
-		const entryId = this.sessionManager.appendWorkDuration(startedAtMs, endedAtMs);
-		const entry = this.sessionManager.getEntry(entryId);
-		if (entry) {
-			this._emit({ type: "entry_appended", entry });
-		}
-		this._resetWorkDuration();
-		return true;
-	}
-
-	/** Internal handler for agent events - shared by subscribe and reconnect */
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
-		if (event.type === "agent_start" && this._workDurationStartMs === undefined) {
-			this._startWorkDuration(Date.now(), "agent");
-		}
 		// An abort requested while the run was starting, e.g. during before_agent_start, stops it
 		// here. agent_start is awaited before the first request.
 		if (event.type === "agent_start" && this._agentRunAbortRequested) this.agent.abort();
@@ -1250,26 +1230,12 @@ export class AgentSession {
 					this._emitQueueUpdate();
 				}
 			}
-			const now = Date.now();
-			this._flushWorkDuration(now);
-			if (this._workDurationStartMs === undefined || this._workDurationStartSource === "agent") {
-				this._startWorkDuration(now, "user");
-			}
 			// Normalize queued images at delivery, before events and persistence see the message,
 			// so they get the same resize as idle prompts with the current model's limits (#11738).
 			if (this._queuedMessagesWithImages.has(event.message)) {
 				this._queuedMessagesWithImages.delete(event.message);
 				await this._normalizeQueuedMessageImages(event.message);
 			}
-		}
-		if (event.type === "message_end" && event.message.role === "assistant") {
-			this._markWorkDurationEnd(Date.now());
-		}
-		if (event.type === "turn_end") {
-			this._markWorkDurationEnd(Date.now());
-		}
-		if (event.type === "agent_end" && !this._flushWorkDuration(Date.now())) {
-			this._resetWorkDuration();
 		}
 
 		// Emit to extensions first, then notify public listeners.
@@ -1630,7 +1596,7 @@ export class AgentSession {
 
 	/**
 	 * Get the names of currently active tools, which are the tools declared to the model.
-	 * Tools with `deferred` exposure are callable from other tools without being active.
+	 * Tools with `codemode` or `deferred` exposure are callable from other tools without being active.
 	 */
 	getActiveToolNames(): string[] {
 		return this.agent.state.tools.map((t) => t.name);
@@ -1642,16 +1608,18 @@ export class AgentSession {
 	}
 
 	/**
-	 * Get all configured tools with name, description, parameter schema, prompt guidelines, and source metadata.
+	 * Get all configured tools with name, description, parameter and output schemas, prompt guidelines, and source metadata.
 	 */
 	getAllTools(): ToolInfo[] {
 		return Array.from(this._toolDefinitions.values()).map(({ definition, sourceInfo }) => ({
 			name: definition.name,
 			description: definition.description,
 			parameters: definition.parameters,
+			outputSchema: definition.outputSchema,
 			promptGuidelines: definition.promptGuidelines,
 			exposure: this._getToolExposure(definition.name),
 			...(definition.namespace ? { namespace: definition.namespace } : {}),
+			...(definition.annotations ? { annotations: { ...definition.annotations } } : {}),
 			...(definition.reachesTools ? { reachesTools: definition.reachesTools } : {}),
 			sourceInfo,
 		}));
@@ -1686,10 +1654,25 @@ export class AgentSession {
 		this._rebuildSystemPrompt(tools.map((tool) => tool.name));
 	}
 
-	/** Whether `--tools` and `--exclude-tools` keep the tool registered. */
+	/**
+	 * Whether `--tools` and `--exclude-tools` keep the tool registered. MCP tools stay registered
+	 * unless the allowlist filters them (see `_allowlistFiltersMcp`).
+	 */
 	private _isAllowedTool(name: string): boolean {
 		if (this._excludedTools?.(name)) return false;
-		return !this._allowedTools || this._allowedTools(name);
+		if (!this._allowedTools || this._allowedTools(name)) return true;
+		return !this._allowlistFiltersMcp && isMcpToolName(name);
+	}
+
+	/**
+	 * Whether the tool may be active, which declares it to the model. MCP tools the allowlist keeps
+	 * without matching them are only for codemode and tool_search: they may be declared only when
+	 * tool_search can load them (non-`direct` exposure and tool_search registered). This also applies
+	 * to tools restored from the transcript or set by extensions.
+	 */
+	private _isActivatable(name: string): boolean {
+		if (!this._allowedTools || this._allowedTools(name) || !isMcpToolName(name)) return true;
+		return this._getToolExposure(name) !== "direct" && this._toolRegistry.has("tool_search");
 	}
 
 	private _getToolExposure(name: string): ToolExposure {
@@ -1698,12 +1681,12 @@ export class AgentSession {
 
 	/**
 	 * Tools callable through `ctx.executeTool()`: the active `direct` tools and every registered
-	 * `deferred` tool.
+	 * `codemode` or `deferred` tool.
 	 */
 	private _getCallableTools(active: ReadonlySet<string> = new Set(this.getActiveToolNames())): AgentTool[] {
 		return [...this._toolRegistry.values()].filter((tool) => {
 			const exposure = this._getToolExposure(tool.name);
-			return exposure === "deferred" || (exposure === "direct" && active.has(tool.name));
+			return exposure === "codemode" || exposure === "deferred" || (exposure === "direct" && active.has(tool.name));
 		});
 	}
 
@@ -1721,7 +1704,7 @@ export class AgentSession {
 		const kept = this.getActiveToolNames().filter((name) => requested.has(name));
 		const tools = [...new Set([...kept, ...requested])].flatMap((name) => {
 			const tool = this._toolRegistry.get(name);
-			return tool && this._getToolExposure(name) !== "hidden" ? [tool] : [];
+			return tool && this._getToolExposure(name) !== "hidden" && this._isActivatable(name) ? [tool] : [];
 		});
 		const hooks = tools.flatMap((tool) => {
 			const entry = this._toolDefinitions.get(tool.name);
@@ -1980,8 +1963,8 @@ export class AgentSession {
 			[...getCurrentTools(systemMessages).map((tool) => tool.name), ...newTools],
 			modifiers,
 		);
-		// Recorded tools that are not registered yet are activated when they register. Excluded tools
-		// never register, so they are not kept pending.
+		// Recorded tools that are not registered yet, such as MCP tools of servers still connecting, are
+		// activated when they register. Excluded tools never register, so they are not kept pending.
 		this._pendingToolNames = new Set(names.filter((name) => this._isAllowedTool(name)));
 		this._restoredToolNames = new Set(
 			applyToolModifiers(
@@ -2078,7 +2061,6 @@ export class AgentSession {
 		if (trigger.messageType === "custom") {
 			messages.push(trigger.message);
 		} else {
-			this._assertDocumentInputSupported(trigger.documents);
 			// Normalize images after before_agent_start so extension-driven model selection
 			// determines the resize profile used for the request and history.
 			const normalized = await this._normalizePromptImages(trigger.images);
@@ -2086,7 +2068,7 @@ export class AgentSession {
 				normalized.hints.length > 0 ? `${trigger.prompt}\n\n${normalized.hints.join("\n")}` : trigger.prompt;
 			messages.push({
 				role: "user",
-				content: [{ type: "text", text }, ...normalized.images, ...(trigger.documents ?? [])],
+				content: [{ type: "text", text }, ...normalized.images],
 				timestamp: Date.now(),
 			});
 		}
@@ -2175,14 +2157,11 @@ export class AgentSession {
 	private async _runInputHandlers(
 		text: string,
 		images: ImageContent[] | undefined,
-		documents: DocumentContent[] | undefined,
 		source: InputSource,
 		streamingBehavior?: "steer" | "followUp",
-	): Promise<
-		{ text: string; images: ImageContent[] | undefined; documents: DocumentContent[] | undefined } | undefined
-	> {
+	): Promise<{ text: string; images: ImageContent[] | undefined } | undefined> {
 		if (!this._extensionRunner.hasHandlers("input")) {
-			return { text, images, documents };
+			return { text, images };
 		}
 
 		const inputResult = await this._extensionRunner.emitInput(text, images, source, streamingBehavior);
@@ -2190,25 +2169,9 @@ export class AgentSession {
 			return undefined;
 		}
 		if (inputResult.action === "transform") {
-			return {
-				text: inputResult.text,
-				images: inputResult.images ?? images,
-				documents,
-			};
+			return { text: inputResult.text, images: inputResult.images ?? images };
 		}
-		return { text, images, documents };
-	}
-
-	private _assertDocumentInputSupported(documents: DocumentContent[] | undefined): void {
-		if (!documents?.length) return;
-		for (const document of documents) {
-			if (document.mimeType !== "application/pdf") {
-				throw new Error("Native document input currently supports PDF files only.");
-			}
-		}
-		if (!this.model || !supportsPdfInput(this.model)) {
-			throw new Error("PDF attachments require an OpenAI Codex subscription model; select one and resend the PDF.");
-		}
+		return { text, images };
 	}
 
 	private async _normalizePromptImages(
@@ -2237,7 +2200,8 @@ export class AgentSession {
 	 * Send a prompt to the agent.
 	 * - Handles extension commands (registered via pi.registerCommand) immediately, even during streaming
 	 * - Expands file-based prompt templates by default
-	 * - During streaming, queues via steer() or followUp() based on streamingBehavior option
+	 * - During streaming, queues via steer() or followUp() based on streamingBehavior option,
+	 *   also when another prompt starts a run while this one is being prepared
 	 * - Validates model and API key before sending (when not streaming)
 	 * @throws Error if streaming and no streamingBehavior specified
 	 * @throws Error if no model selected or no API key available (when not streaming)
@@ -2267,22 +2231,42 @@ export class AgentSession {
 		}
 
 		// Reserve the context through async input hooks and auth checks so tree navigation cannot
-		// start meanwhile (#9154). _startRun marks the run active synchronously, so there is no gap.
+		// start meanwhile (#9154).
 		this._promptPreflightCount++;
-		let trigger: BeforeAgentStartTrigger | undefined;
+		let prepared: { text: string; images: ImageContent[] | undefined } | undefined;
 		try {
-			trigger = await this._preparePrompt(text, options);
+			prepared = await this._preparePrompt(text, options);
+			if (!prepared) return;
+			// A prompt sent while a run streams is queued into it, without requiring a model and auth.
+			if (this.isStreaming) {
+				await this._queuePrompt(prepared.text, prepared.images, options);
+				return;
+			}
+			await this._validateModelAndAuth();
 		} finally {
 			this._promptPreflightCount--;
 		}
-		if (trigger) await this._startRun(trigger, () => preflightResult?.("started"));
+		// Check again: validating auth and returning from the awaits above yield, so a prompt sent in
+		// the same tick may have started a run meanwhile (#12186). Starting a second run would fail in
+		// agent.prompt() after before_agent_start ran and nextTurn messages were consumed. No await
+		// separates this check from _startRun marking the run active, so only one prompt can start.
+		if (this.isStreaming) {
+			await this._queuePrompt(prepared.text, prepared.images, options);
+			return;
+		}
+		await this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
+			preflightResult?.("started"),
+		);
 	}
 
 	/**
-	 * Run input hooks, expand templates, queue while streaming, and validate model and auth.
-	 * Returns the run trigger, or undefined when the prompt was handled or queued.
+	 * Run input hooks and expand skills and templates.
+	 * Returns the expanded prompt, or undefined when an input handler handled it.
 	 */
-	private async _preparePrompt(text: string, options?: PromptOptions): Promise<BeforeAgentStartTrigger | undefined> {
+	private async _preparePrompt(
+		text: string,
+		options?: PromptOptions,
+	): Promise<{ text: string; images: ImageContent[] | undefined } | undefined> {
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
 
@@ -2290,7 +2274,6 @@ export class AgentSession {
 		const processedInput = await this._runInputHandlers(
 			text,
 			options?.images,
-			options?.documents,
 			options?.source ?? "interactive",
 			this.isStreaming ? options?.streamingBehavior : undefined,
 		);
@@ -2298,7 +2281,7 @@ export class AgentSession {
 			preflightResult?.("handled");
 			return undefined;
 		}
-		const { text: currentText, images: currentImages, documents: currentDocuments } = processedInput;
+		const { text: currentText, images: currentImages } = processedInput;
 
 		// Expand skill commands (/skill:name args) and prompt templates (/template args)
 		let expandedText = currentText;
@@ -2307,23 +2290,11 @@ export class AgentSession {
 			expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 		}
 
-		// If streaming, queue via steer() or followUp() based on option
-		if (this.isStreaming) {
-			if (!options?.streamingBehavior) {
-				throw new Error(
-					"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
-				);
-			}
-			if (options.streamingBehavior === "followUp") {
-				await this._queueFollowUp(expandedText, currentImages, currentDocuments);
-			} else {
-				await this._queueSteer(expandedText, currentImages, currentDocuments);
-			}
-			preflightResult?.("queued");
-			return undefined;
-		}
+		return { text: expandedText, images: currentImages };
+	}
 
-		// Validate model
+	/** Throw when no model is selected or its provider has no usable auth. */
+	private async _validateModelAndAuth(): Promise<void> {
 		if (!this.model) {
 			throw new Error(formatNoModelSelectedMessage());
 		}
@@ -2342,8 +2313,25 @@ export class AgentSession {
 			}
 			throw new Error(formatNoApiKeyFoundMessage(this.model.provider));
 		}
+	}
 
-		return { messageType: "user", prompt: expandedText, images: currentImages, documents: currentDocuments };
+	/** Queue an expanded prompt into the active run by its streamingBehavior; throws without one. */
+	private async _queuePrompt(
+		text: string,
+		images: ImageContent[] | undefined,
+		options: PromptOptions | undefined,
+	): Promise<void> {
+		if (!options?.streamingBehavior) {
+			throw new Error(
+				"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
+			);
+		}
+		if (options.streamingBehavior === "followUp") {
+			await this._queueFollowUp(text, images);
+		} else {
+			await this._queueSteer(text, images);
+		}
+		options.preflightResult?.("queued");
 	}
 
 	/**
@@ -2409,7 +2397,6 @@ export class AgentSession {
 	private async _queueUserInput(
 		text: string,
 		images: ImageContent[] | undefined,
-		documents: DocumentContent[] | undefined,
 		behavior: "steer" | "followUp",
 		source: InputSource,
 	): Promise<QueuedInputDisposition> {
@@ -2420,7 +2407,6 @@ export class AgentSession {
 		const processedInput = await this._runInputHandlers(
 			text,
 			images,
-			documents,
 			source,
 			this.isStreaming ? behavior : undefined,
 		);
@@ -2430,9 +2416,9 @@ export class AgentSession {
 		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 
 		if (behavior === "steer") {
-			await this._queueSteer(expandedText, processedInput.images, processedInput.documents);
+			await this._queueSteer(expandedText, processedInput.images);
 		} else {
-			await this._queueFollowUp(expandedText, processedInput.images, processedInput.documents);
+			await this._queueFollowUp(expandedText, processedInput.images);
 		}
 		return "queued";
 	}
@@ -2449,9 +2435,9 @@ export class AgentSession {
 	async steer(
 		text: string,
 		images?: ImageContent[],
-		options?: { source?: InputSource; documents?: DocumentContent[] },
+		options?: { source?: InputSource },
 	): Promise<QueuedInputDisposition> {
-		return this._queueUserInput(text, images, options?.documents, "steer", options?.source ?? "interactive");
+		return this._queueUserInput(text, images, "steer", options?.source ?? "interactive");
 	}
 
 	/**
@@ -2465,9 +2451,9 @@ export class AgentSession {
 	async followUp(
 		text: string,
 		images?: ImageContent[],
-		options?: { source?: InputSource; documents?: DocumentContent[] },
+		options?: { source?: InputSource },
 	): Promise<QueuedInputDisposition> {
-		return this._queueUserInput(text, images, options?.documents, "followUp", options?.source ?? "interactive");
+		return this._queueUserInput(text, images, "followUp", options?.source ?? "interactive");
 	}
 
 	/**
@@ -2481,12 +2467,19 @@ export class AgentSession {
 		if (images) {
 			content.push(...images);
 		}
-		if (documents) {
-			content.push(...documents);
-		}
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
 		this.agent.steer(message);
+	}
+
+	private _assertDocumentInputSupported(documents: DocumentContent[] | undefined): void {
+		if (!documents || documents.length === 0) return;
+		if (documents.some((document) => document.mimeType !== "application/pdf")) {
+			throw new Error("Native document input currently supports PDF files only.");
+		}
+		if (!this.model || !supportsPdfInput(this.model)) {
+			throw new Error("The selected model does not support PDF input.");
+		}
 	}
 
 	/**
@@ -2499,9 +2492,6 @@ export class AgentSession {
 		const content: (TextContent | ImageContent | DocumentContent)[] = [{ type: "text", text }];
 		if (images) {
 			content.push(...images);
-		}
-		if (documents) {
-			content.push(...documents);
 		}
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
@@ -3531,6 +3521,7 @@ export class AgentSession {
 		this._extensionsBound = true;
 		this._applyExtensionBindings(this._extensionRunner);
 		await this._extensionRunner.emit(this._sessionStartEvent);
+		this._extensionRunner.reportUnhandledMcpServers();
 		await this.extendResourcesFromExtensions(this._sessionStartEvent.reason === "reload" ? "reload" : "startup");
 	}
 
@@ -3662,6 +3653,10 @@ export class AgentSession {
 					if (entry) {
 						this._emit({ type: "entry_appended", entry });
 					}
+				},
+				appendUsage: ({ kind, provider, model, usage, note }) => {
+					const entry = this.sessionManager.appendUsage(kind, provider, model, usage, note);
+					this._emit({ type: "entry_appended", entry });
 				},
 				setSessionName: (name) => {
 					this.setSessionName(name);
@@ -3822,7 +3817,8 @@ export class AgentSession {
 
 		if (allowedTools) {
 			for (const toolName of this._toolRegistry.keys()) {
-				// Naming or matching a tool activates it even when it is not active by default.
+				// Naming or matching a tool activates it even when it is not active by default. MCP tools
+				// kept registered without being named stay inactive.
 				if (allowedTools(toolName) && this._isDeclarable(toolName)) {
 					nextActiveToolNames.push(toolName);
 				}
@@ -3936,7 +3932,7 @@ export class AgentSession {
 		// Activate tools newly added to defaultTools. Removed ones stay active, and tools disabled
 		// during the session stay disabled unless the setting newly adds them.
 		const addedDefaultTools = getDefaultTools().filter((name) => !previousDefaultTools.has(name));
-		// Tools the new extensions register later are pending until then.
+		// Tools the new extensions register later, such as MCP tools, are pending until then.
 		for (const name of this.getActiveToolNames()) this._pendingToolNames.add(name);
 		this._restoredToolNames = new Set(this.getActiveToolNames());
 		this._buildRuntime({
@@ -3948,6 +3944,7 @@ export class AgentSession {
 		if (this._extensionsBound) {
 			await options?.beforeSessionStart?.();
 			await this._extensionRunner.emit({ type: "session_start", reason: "reload" });
+			this._extensionRunner.reportUnhandledMcpServers();
 			await this.extendResourcesFromExtensions("reload");
 		}
 	}
@@ -4230,9 +4227,15 @@ export class AgentSession {
 		}
 
 		const oldLeafId = this.sessionManager.getLeafId();
+		const targetEntry = this.sessionManager.getEntry(targetId);
+		if (!targetEntry) {
+			throw new Error(`Entry ${targetId} not found`);
+		}
+		const { newLeafId, editorText } = resolveTreeNavigationTarget(targetEntry);
 
-		// No-op if already at target
-		if (targetId === oldLeafId) {
+		// No-op only when the selected entry is the leaf and stays the leaf. A user or custom message at the
+		// leaf moves it to the parent; one whose parent is the leaf still returns its text for the editor.
+		if (targetId === oldLeafId && newLeafId === targetId) {
 			return { cancelled: false };
 		}
 
@@ -4241,16 +4244,12 @@ export class AgentSession {
 			throw new Error("No model available for summarization");
 		}
 
-		const targetEntry = this.sessionManager.getEntry(targetId);
-		if (!targetEntry) {
-			throw new Error(`Entry ${targetId} not found`);
-		}
-
-		// Collect entries to summarize (from old leaf to common ancestor)
+		// Collect entries to summarize (from old leaf to the common ancestor with the new leaf). A selected
+		// user or custom message leaves the context too, so it is summarized with the rest of the branch.
 		const { entries: entriesToSummarize, commonAncestorId } = collectEntriesForBranchSummary(
 			this.sessionManager,
 			oldLeafId,
-			targetId,
+			newLeafId,
 		);
 
 		// Prepare event data - mutable so extensions can override
@@ -4339,23 +4338,6 @@ export class AgentSession {
 				summaryText = extensionSummary.summary;
 				summaryDetails = extensionSummary.details;
 				summaryUsage = extensionSummary.usage;
-			}
-
-			// Determine the new leaf position based on target type
-			let newLeafId: string | null;
-			let editorText: string | undefined;
-
-			if (targetEntry.type === "message" && targetEntry.message.role === "user") {
-				// User message: leaf = parent (null if root), text goes to editor
-				newLeafId = targetEntry.parentId;
-				editorText = contentText(targetEntry.message.content, "");
-			} else if (targetEntry.type === "custom_message") {
-				// Custom message: leaf = parent (null if root), text goes to editor
-				newLeafId = targetEntry.parentId;
-				editorText = contentText(targetEntry.content, "");
-			} else {
-				// Non-user message: leaf = selected node
-				newLeafId = targetId;
 			}
 
 			// Switch leaf (with or without summary)

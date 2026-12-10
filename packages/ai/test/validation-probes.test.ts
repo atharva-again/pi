@@ -1,5 +1,5 @@
 // The reviewers' probes of the schema switch (round 1) as regression tests: TypeBox-built and plain JSON
-// JSON Schema tool schemas with arguments through validateToolArguments. Each case's outcome is "ok <coerced
+// (MCP-shaped) tool schemas with arguments through validateToolArguments. Each case's outcome is "ok <coerced
 // arguments>", "REJECT <first error line>" or "THROW <message>". Cases marked as TypeBox-only record the documented
 // differences from TypeBox (see the CHANGELOG): Refine. BigInt and Undefined convert as TypeBox converted them.
 
@@ -167,9 +167,9 @@ const cases: Case[] = [
 		schema: Type.Object({}, { additionalProperties: Type.Array(Type.String()) }),
 		args: [JSON.parse('{"__proto__": "x", "a": "y"}')],
 	},
-	// Plain JSON Schema
+	// Plain JSON (MCP-shaped)
 	{
-		name: "json-schema-draft7-ref-definitions",
+		name: "mcp-draft7-ref-definitions",
 		schema: {
 			$schema: "http://json-schema.org/draft-07/schema#",
 			type: "object",
@@ -180,22 +180,22 @@ const cases: Case[] = [
 		args: [{ t: { path: "a" } }, { t: { path: 42 } }],
 	},
 	{
-		name: "json-schema-ref-unresolved",
+		name: "mcp-ref-unresolved",
 		schema: { type: "object", properties: { t: { $ref: "#/definitions/Missing" } } },
 		args: [{ t: 1 }, {}],
 	},
 	{
-		name: "json-schema-ref-external",
+		name: "mcp-ref-external",
 		schema: { type: "object", properties: { t: { $ref: "https://example.com/schemas/t.json" } } },
 		args: [{ t: 1 }],
 	},
 	{
-		name: "json-schema-nullable-openapi",
+		name: "mcp-nullable-openapi",
 		schema: { type: "object", properties: { s: { type: "string", nullable: true } }, required: ["s"] },
 		args: [{ s: null }, { s: "x" }],
 	},
 	{
-		name: "json-schema-draft7-tuple",
+		name: "mcp-draft7-tuple",
 		schema: {
 			$schema: "http://json-schema.org/draft-07/schema#",
 			type: "object",
@@ -204,7 +204,7 @@ const cases: Case[] = [
 		args: [{ p: [1, "a"] }, { p: [1, "a", 3] }, { p: ["1", 2] }],
 	},
 	{
-		name: "json-schema-draft7-ref-sibling",
+		name: "mcp-draft7-ref-sibling",
 		schema: {
 			$schema: "http://json-schema.org/draft-07/schema#",
 			type: "object",
@@ -214,7 +214,7 @@ const cases: Case[] = [
 		args: [{ s: "abc" }],
 	},
 	{
-		name: "json-schema-draft4-exclusive-bool",
+		name: "mcp-draft4-exclusive-bool",
 		schema: {
 			$schema: "http://json-schema.org/draft-04/schema#",
 			type: "object",
@@ -223,7 +223,7 @@ const cases: Case[] = [
 		args: [{ n: 0 }, { n: 1 }],
 	},
 	{
-		name: "json-schema-id-draft4",
+		name: "mcp-id-draft4",
 		schema: {
 			$schema: "http://json-schema.org/draft-04/schema#",
 			id: "http://x/y",
@@ -233,49 +233,49 @@ const cases: Case[] = [
 		args: [{ a: "x" }],
 	},
 	{
-		name: "json-schema-bad-pattern",
+		name: "mcp-bad-pattern",
 		schema: { type: "object", properties: { s: { type: "string", pattern: "(?<!x)y" } } },
 		args: [{ s: "y" }],
 	},
 	{
-		name: "json-schema-invalid-regex",
+		name: "mcp-invalid-regex",
 		schema: { type: "object", properties: { s: { type: "string", pattern: "[" } } },
 		args: [{ s: "y" }],
 	},
 	{
-		name: "json-schema-type-integer-float-0",
+		name: "mcp-type-integer-float-0",
 		schema: { type: "object", properties: { n: { type: "integer" } } },
 		args: [{ n: 1.0 }, { n: 1.5 }],
 	},
 	{
-		name: "json-schema-format-unknown",
+		name: "mcp-format-unknown",
 		schema: { type: "object", properties: { s: { type: "string", format: "binary" } } },
 		args: [{ s: "xx" }],
 	},
 	{
-		name: "json-schema-required-null-string",
+		name: "mcp-required-null-string",
 		schema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] },
 		args: [{ q: null }],
 	},
 	{
-		name: "json-schema-array-json-string",
+		name: "mcp-array-json-string",
 		schema: { type: "object", properties: { p: { type: "array", items: { type: "string" } } }, required: ["p"] },
 		args: [{ p: '["a","b"]' }],
 	},
 	{
-		name: "json-schema-integer-float",
+		name: "mcp-integer-float",
 		schema: { type: "object", properties: { n: { type: "integer" } }, required: ["n"] },
 		args: [{ n: 3.7 }, { n: "3.7" }],
 	},
-	{ name: "json-schema-empty-schema", schema: {}, args: [{ a: 1 }] },
-	{ name: "json-schema-type-object-no-props", schema: { type: "object" }, args: [{ a: 1 }] },
+	{ name: "mcp-empty-schema", schema: {}, args: [{ a: 1 }] },
+	{ name: "mcp-type-object-no-props", schema: { type: "object" }, args: [{ a: 1 }] },
 	{
-		name: "json-schema-boolean-true-prop",
+		name: "mcp-boolean-true-prop",
 		schema: { type: "object", properties: { a: true, b: false } },
 		args: [{ a: 1 }, { b: 1 }],
 	},
 	{
-		name: "json-schema-huge-enum",
+		name: "mcp-huge-enum",
 		schema: {
 			type: "object",
 			properties: { e: { type: "string", enum: Array.from({ length: 5000 }, (_, i) => `v${i}`) } },
@@ -510,35 +510,35 @@ const expected: Record<string, string> = {
 	"prototype-key {}": "ok {}",
 	'prototype-key {"constructor":1}': 'ok {"constructor":"1"}',
 	'proto-key-value {"__proto__":"x","a":"y"}': 'ok {"__proto__":["x"],"a":["y"]}',
-	'json-schema-draft7-ref-definitions {"t":{"path":"a"}}': 'ok {"t":{"path":"a"}}',
-	'json-schema-draft7-ref-definitions {"t":{"path":42}}': 'ok {"t":{"path":"42"}}',
-	'json-schema-ref-unresolved {"t":1}': "REJECT - t: unresolved reference #/definitions/Missing",
-	"json-schema-ref-unresolved {}": "ok {}",
-	'json-schema-ref-external {"t":1}': "REJECT - t: unresolved reference https://example.com/schemas/t.json",
-	'json-schema-nullable-openapi {"s":null}': 'ok {"s":"null"}',
-	'json-schema-nullable-openapi {"s":"x"}': 'ok {"s":"x"}',
-	'json-schema-draft7-tuple {"p":[1,"a"]}': 'ok {"p":[1,"a"]}',
-	'json-schema-draft7-tuple {"p":[1,"a",3]}': "REJECT - p.2: no value is allowed here",
-	'json-schema-draft7-tuple {"p":["1",2]}': 'ok {"p":[1,"2"]}',
-	'json-schema-draft7-ref-sibling {"s":"abc"}': "REJECT - s: expected at most 1 characters",
-	'json-schema-draft4-exclusive-bool {"n":0}': 'ok {"n":0}',
-	'json-schema-draft4-exclusive-bool {"n":1}': 'ok {"n":1}',
-	'json-schema-id-draft4 {"a":"x"}': 'ok {"a":"x"}',
-	'json-schema-bad-pattern {"s":"y"}': 'ok {"s":"y"}',
-	'json-schema-invalid-regex {"s":"y"}': "THROW Invalid regular expression: /[/: Unterminated character class",
-	'json-schema-type-integer-float-0 {"n":1}': 'ok {"n":1}',
-	'json-schema-type-integer-float-0 {"n":1.5}': 'ok {"n":1}',
-	'json-schema-format-unknown {"s":"xx"}': 'ok {"s":"xx"}',
-	'json-schema-required-null-string {"q":null}': 'ok {"q":"null"}',
-	'json-schema-array-json-string {"p":"[\\"a\\",\\"b\\"]"}': 'ok {"p":["[\\"a\\",\\"b\\"]"]}',
-	'json-schema-integer-float {"n":3.7}': 'ok {"n":3}',
-	'json-schema-integer-float {"n":"3.7"}': 'ok {"n":3}',
-	'json-schema-empty-schema {"a":1}': 'ok {"a":1}',
-	'json-schema-type-object-no-props {"a":1}': 'ok {"a":1}',
-	'json-schema-boolean-true-prop {"a":1}': 'ok {"a":1}',
-	'json-schema-boolean-true-prop {"b":1}': "REJECT - b: no value is allowed here",
-	'json-schema-huge-enum {"e":"v4999"}': 'ok {"e":"v4999"}',
-	'json-schema-huge-enum {"e":"v5000"}':
+	'mcp-draft7-ref-definitions {"t":{"path":"a"}}': 'ok {"t":{"path":"a"}}',
+	'mcp-draft7-ref-definitions {"t":{"path":42}}': 'ok {"t":{"path":"42"}}',
+	'mcp-ref-unresolved {"t":1}': "REJECT - t: unresolved reference #/definitions/Missing",
+	"mcp-ref-unresolved {}": "ok {}",
+	'mcp-ref-external {"t":1}': "REJECT - t: unresolved reference https://example.com/schemas/t.json",
+	'mcp-nullable-openapi {"s":null}': 'ok {"s":"null"}',
+	'mcp-nullable-openapi {"s":"x"}': 'ok {"s":"x"}',
+	'mcp-draft7-tuple {"p":[1,"a"]}': 'ok {"p":[1,"a"]}',
+	'mcp-draft7-tuple {"p":[1,"a",3]}': "REJECT - p.2: no value is allowed here",
+	'mcp-draft7-tuple {"p":["1",2]}': 'ok {"p":[1,"2"]}',
+	'mcp-draft7-ref-sibling {"s":"abc"}': "REJECT - s: expected at most 1 characters",
+	'mcp-draft4-exclusive-bool {"n":0}': 'ok {"n":0}',
+	'mcp-draft4-exclusive-bool {"n":1}': 'ok {"n":1}',
+	'mcp-id-draft4 {"a":"x"}': 'ok {"a":"x"}',
+	'mcp-bad-pattern {"s":"y"}': 'ok {"s":"y"}',
+	'mcp-invalid-regex {"s":"y"}': "THROW Invalid regular expression: /[/: Unterminated character class",
+	'mcp-type-integer-float-0 {"n":1}': 'ok {"n":1}',
+	'mcp-type-integer-float-0 {"n":1.5}': 'ok {"n":1}',
+	'mcp-format-unknown {"s":"xx"}': 'ok {"s":"xx"}',
+	'mcp-required-null-string {"q":null}': 'ok {"q":"null"}',
+	'mcp-array-json-string {"p":"[\\"a\\",\\"b\\"]"}': 'ok {"p":["[\\"a\\",\\"b\\"]"]}',
+	'mcp-integer-float {"n":3.7}': 'ok {"n":3}',
+	'mcp-integer-float {"n":"3.7"}': 'ok {"n":3}',
+	'mcp-empty-schema {"a":1}': 'ok {"a":1}',
+	'mcp-type-object-no-props {"a":1}': 'ok {"a":1}',
+	'mcp-boolean-true-prop {"a":1}': 'ok {"a":1}',
+	'mcp-boolean-true-prop {"b":1}': "REJECT - b: no value is allowed here",
+	'mcp-huge-enum {"e":"v4999"}': 'ok {"e":"v4999"}',
+	'mcp-huge-enum {"e":"v5000"}':
 		'REJECT - e: expected one of ["v0","v1","v2","v3","v4","v5","v6","v7","v8","v9","v10","v11","v12","v13","v14","v15","v16","v17","v18","v19", ... and 4980 more]',
 	'oneOf-overlap {"v":"abc"}': "REJECT - v: matches more than one alternative",
 	'oneOf-overlap {"v":"abcdefgh"}': 'ok {"v":"abcdefgh"}',

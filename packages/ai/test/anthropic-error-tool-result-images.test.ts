@@ -29,7 +29,7 @@ const model: Model<"anthropic-messages"> = {
 const assistant: AssistantMessage = {
 	role: "assistant",
 	content: [
-		{ type: "toolCall", id: "call-1", name: "orchestrator", arguments: {} },
+		{ type: "toolCall", id: "call-1", name: "codemode", arguments: {} },
 		{ type: "toolCall", id: "call-2", name: "read", arguments: {} },
 	],
 	api: "anthropic-messages",
@@ -74,12 +74,12 @@ describe("Anthropic error tool results with images", () => {
 				{
 					role: "toolResult",
 					toolCallId: "call-1",
-					toolName: "orchestrator",
+					toolName: "codemode",
 					content: [
-						{ type: "text", text: "Operation failed" },
+						{ type: "text", text: "Script failed" },
 						{ type: "image", data: "AAAA", mimeType: "image/png" },
 						{ type: "image", data: "CCCC", mimeType: "image/png" },
-						{ type: "text", text: "Operation error" },
+						{ type: "text", text: "Script error" },
 					],
 					isError: true,
 					timestamp: Date.now(),
@@ -101,7 +101,7 @@ describe("Anthropic error tool results with images", () => {
 				{
 					type: "tool_result",
 					tool_use_id: "call-1",
-					content: "Operation failed\n(image attached after the tool results)\nOperation error",
+					content: "Script failed\n(image attached after the tool results)\nScript error",
 					is_error: true,
 				},
 				{
@@ -110,7 +110,7 @@ describe("Anthropic error tool results with images", () => {
 					content: [{ type: "text", text: "(see attached image)" }, image("BBBB")],
 					is_error: false,
 				},
-				{ type: "text", text: "Images from the error result of tool call call-1 (orchestrator):" },
+				{ type: "text", text: "Images from the error result of tool call call-1 (codemode):" },
 				image("AAAA"),
 				image("CCCC"),
 			],
@@ -125,8 +125,8 @@ describe("Anthropic error tool results with images", () => {
 				{
 					role: "toolResult",
 					toolCallId: "call-1",
-					toolName: "orchestrator",
-					content: [{ type: "text", text: "Operation failed" }],
+					toolName: "codemode",
+					content: [{ type: "text", text: "Script failed" }],
 					isError: true,
 					timestamp: Date.now(),
 				},
@@ -135,7 +135,7 @@ describe("Anthropic error tool results with images", () => {
 
 		expect(payload.messages[2]).toEqual({
 			role: "user",
-			content: [{ type: "tool_result", tool_use_id: "call-1", content: "Operation failed", is_error: true }],
+			content: [{ type: "tool_result", tool_use_id: "call-1", content: "Script failed", is_error: true }],
 		});
 	});
 });

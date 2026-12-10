@@ -71,8 +71,8 @@ The dedicated history actions browse prompt history regardless of cursor positio
 
 | Keybinding id | Default | Description |
 |---|---|---|
-| `tui.editor.deleteCharBackward` | `backspace` | Delete character backward |
-| `tui.editor.deleteCharForward` | `delete`, `ctrl+d` | Delete character forward |
+| `tui.editor.deleteCharBackward` | `backspace`, `shift+backspace` | Delete character backward |
+| `tui.editor.deleteCharForward` | `delete`, `shift+delete`, `ctrl+d` | Delete character forward |
 | `tui.editor.deleteWordBackward` | `ctrl+w`, `alt+backspace` | Delete word backward |
 | `tui.editor.deleteWordForward` | `alt+d`, `alt+delete` | Delete word forward |
 | `tui.editor.deleteToLineStart` | `ctrl+u` | Delete to line start |
@@ -138,8 +138,7 @@ On native Windows, `app.suspend` has no default because Windows terminals do not
 | `app.session.tree` | None | Open session tree navigator (`/tree`) |
 | `app.session.fork` | None | Fork current session (`/fork`) |
 | `app.session.resume` | None | Open session resume picker (`/resume`) |
-| `app.session.togglePin` | `ctrl+p` | Pin or unpin the selected session |
-| `app.session.togglePath` | `shift+ctrl+p` | Toggle path display |
+| `app.session.togglePath` | `ctrl+p` | Toggle path display |
 | `app.session.toggleSort` | `ctrl+s` | Toggle sort mode |
 | `app.session.toggleNamedFilter` | `ctrl+n` | Toggle named-only filter |
 | `app.session.rename` | `ctrl+r` | Rename session |
@@ -154,8 +153,7 @@ On native Windows, `app.suspend` has no default because Windows terminals do not
 | `app.model.cycleForward` | `ctrl+p` | Cycle to next model |
 | `app.model.cycleBackward` | `shift+ctrl+p` (`alt+p` on Windows and WSL) | Cycle to previous model |
 | `app.models.save` | `ctrl+s` | Save the selected default model or scoped model configuration to settings |
-| `app.thinking.cycleBackward` | `alt+,` | Decrease thinking level |
-| `app.thinking.cycleForward` | `alt+.` | Increase thinking level |
+| `app.thinking.cycle` | `shift+tab` | Cycle thinking level |
 | `app.thinking.save` | `ctrl+s` | Save current thinking level to settings |
 | `app.thinking.toggle` | `ctrl+t` | Collapse or expand thinking blocks |
 

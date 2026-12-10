@@ -4,22 +4,39 @@ Pi runs in your terminal and works with files on your machine. To use it, you ne
 
 For native Windows setup, read [Windows Setup](windows.md). For Android, read [Termux Setup](termux.md).
 
-## 1. Run this fork from source
+## 1. Install Pi
 
-This fork does not publish npm packages or binary releases. The upstream installer and npm package install a different codebase. From the fork checkout, install dependencies:
+Install Pi with the installer on macOS, Linux, or Windows:
+
+```bash tab="macOS / Linux"
+curl -fsSL https://pi.dev/install.sh | sh
+```
+
+```powershell tab="Windows"
+powershell -c "irm https://pi.dev/install.ps1 | iex"
+```
+
+Both installers pin all dependencies and update Pi with `pi update`. Alternatively, install Pi from npm, which does not pin transitive dependencies. This requires Node.js 22.19 or newer:
 
 ```bash
 npm install --ignore-scripts
 ```
 
-Then run the source CLI from the working folder:
+Pi does not require dependency lifecycle scripts for a normal npm installation.
+
+With Nix on macOS or Linux, install the latest release from Pi's flake. Nix builds Pi from source:
 
 ```bash
-cd /path/to/working-folder
-/path/to/pi/pi-test.sh
+nix profile add github:earendil-works/pi/stable
 ```
 
-The launcher uses Node.js 22.19 or newer. For Windows, use the checkout's `pi-test.ps1` or `pi-test.bat` launcher.
+Older Nix versions use `nix profile install` instead. Update with `nix profile upgrade pi`; `pi update` cannot update a Nix installation. To pin a release, use a tag such as `github:earendil-works/pi/v1.0.0`.
+
+Verify the installation:
+
+```bash
+pi --version
+```
 
 ## 2. Start Pi
 
@@ -78,7 +95,7 @@ Pi saves sessions automatically. Exit Pi, then resume the most recent session fo
 pi --continue
 ```
 
-Use `/resume` to choose another saved session. See [Continue or branch a session](sessions.md) for session naming, branching, compaction, and export.
+Use `/resume` to choose another saved session. See [Continue or branch a session](sessions.md) for session naming, branching, compaction, export, and sharing.
 
 ## Next steps
 
@@ -99,3 +116,25 @@ Start with the least powerful mechanism that meets your need:
 | Build a custom terminal component | [Terminal UI](tui.md) |
 | Connect an unsupported model service | [Custom provider](custom-provider.md) |
 | Install or distribute several resources | [Pi package](packages.md) |
+
+## Uninstall Pi
+
+If you installed Pi with npm, run:
+
+```bash
+npm uninstall -g @earendil-works/pi-coding-agent
+```
+
+If you used the installer, run it again and choose **Uninstall Pi**:
+
+```bash
+curl -fsSL https://pi.dev/install.sh | sh
+```
+
+If you installed Pi with Nix, run:
+
+```bash
+nix profile remove pi
+```
+
+None of these methods removes configuration, credentials, sessions, or installed Pi packages from `~/.pi/agent/`.

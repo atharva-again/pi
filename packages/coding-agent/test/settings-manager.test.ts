@@ -710,11 +710,11 @@ describe("SettingsManager", () => {
 		});
 
 		it("applies +name and -name to the default selection", () => {
-			expect(SettingsManager.inMemory({ defaultTools: ["+tool_search", "-write"] }).getDefaultTools()).toEqual([
+			expect(SettingsManager.inMemory({ defaultTools: ["+codemode", "-write"] }).getDefaultTools()).toEqual([
 				"read",
 				"bash",
 				"edit",
-				"tool_search",
+				"codemode",
 			]);
 			expect(SettingsManager.inMemory({ defaultTools: ["read", "+grep", "+read"] }).getDefaultTools()).toEqual([
 				"read",
@@ -723,28 +723,31 @@ describe("SettingsManager", () => {
 		});
 
 		it("layers project modifiers on top of the global selection", () => {
-			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultTools: ["read", "bash", "+grep"] }));
+			writeFileSync(
+				join(agentDir, "settings.json"),
+				JSON.stringify({ defaultTools: ["read", "bash", "+codemode"] }),
+			);
 			writeFileSync(
 				join(projectDir, ".pi", "settings.json"),
-				JSON.stringify({ defaultTools: ["-grep", "+tool_search"] }),
+				JSON.stringify({ defaultTools: ["-codemode", "+tool_search"] }),
 			);
 
 			const manager = SettingsManager.create(projectDir, agentDir);
 			expect(manager.getDefaultTools()).toEqual(["read", "bash", "tool_search"]);
 
-			manager.applyOverrides({ defaultTools: ["+edit"] });
-			expect(manager.getDefaultTools()).toEqual(["read", "bash", "tool_search", "edit"]);
+			manager.applyOverrides({ defaultTools: ["+codemode"] });
+			expect(manager.getDefaultTools()).toEqual(["read", "bash", "tool_search", "codemode"]);
 		});
 
 		it("applies project modifiers to the built-in defaults without a global setting", () => {
-			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultTools: ["+tool_search"] }));
+			writeFileSync(join(projectDir, ".pi", "settings.json"), JSON.stringify({ defaultTools: ["+codemode"] }));
 
 			expect(SettingsManager.create(projectDir, agentDir).getDefaultTools()).toEqual([
 				"read",
 				"bash",
 				"edit",
 				"write",
-				"tool_search",
+				"codemode",
 			]);
 		});
 	});

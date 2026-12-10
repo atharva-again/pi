@@ -377,7 +377,8 @@ type SubmissionDraft = {
       readonly whenIdle?: "reject";
       /** `keep`: a conversation abort or abort cascade leaves the input queued (section 6). */
       readonly onAbort?: "withdraw" | "keep";
-      readonly entry?: never;
+      /** Place the input as this entry (`{ kind, data? }`); default `pi.user` without data; `pi.` kinds are reserved for pi core. */
+      readonly entry?: InputEntry;
     }
   | {
       readonly type: "write";
@@ -3013,7 +3014,7 @@ of its own (section 2.2). Neither checks who calls it.
 **Storage.** A key's state lives in the task's memos (section 5.2) under
 `pi.signal.<signal name>/<key>`: `{ version, value }`, with `consumed: true`
 once a wake used it, or `{ expired: true }`. Signal names contain no `/`, so
-names never collide; the `pi.` memo prefix belongs to the Harness. Memos have
+names never collide; the `pi.` memo prefix belongs to pi core (section 12, "Reserved `pi.` names"). Memos have
 the lifetime a signal needs: kept through checkpoints, reconciliation,
 handover, and migration, dropped with the terminal or `completing` state.
 Within one transaction every write to a task record (a delivery, the consumed
@@ -3122,7 +3123,8 @@ and data; its entry gets the Harness clock's timestamp at placement.
 An input is placed as one entry whose `model` is the user message of its
 `content`: a `pi.user` entry, or, with `entry: { kind, data }`, an entry of that
 kind carrying that data. Only `kind` and `data` are taken from `entry`; admission
-rejects a kind that is not a non-empty string or starts with `pi.`. Nothing in
+rejects a kind that is not a non-empty string; `pi.` kinds are reserved for pi
+core by convention (section 12, "Reserved `pi.` names"). Nothing in
 the Harness reads input entries by kind; context, compaction, and run
 accounting go by `model` and the submission records.
 
@@ -4070,7 +4072,8 @@ and `retain: "head"`. Omitted `executionMode` follows the settings'
 `toolExecution`; one `sequential` call makes its whole round sequential
 (section 8.3).
 
-A running tool calls another tool with `api.executeTool()`. The nested call is its own `pi.tool` task, owned
+A running tool calls another tool with `api.executeTool()`, as a codemode
+script or an MCP bridge does. The nested call is its own `pi.tool` task, owned
 by the calling tool's task, so it has its own task ID for idempotence and
 ownership, runs the whole tool pipeline (section 8.4) including the `ToolTask`
 hooks, which see `call.parent`, and reports progress in `pi.live.nestedTools`
@@ -4140,8 +4143,8 @@ Harness closes; cancelling its `context` stops only the wait. An abort that
 arrives during this cleanup still aborts the caller, whose finished result is
 then replaced by the `aborted` one. The caller's result message lists none
 of its nested calls (no pi-ai `nestedCalls`): their task records keep every
-call and its arguments, and a tool that wants a list in its result writes one
-into its own `details`. A crash between the
+call and its arguments, and a tool that wants a list in its result, as code
+mode does, writes one into its own `details`. A crash between the
 caller's return and its result commit leaves it in `execute`: a replay-safe
 caller runs again and finds its nested calls by key; any other caller settles
 `interrupted`, and its nested calls were abandoned before they could run.
@@ -4287,11 +4290,12 @@ tool that returns the text it streamed in its `structuredOutput` reads it with
 `output`.
 
 `callers` says who may call a tool: the model, other tools through
-`executeTool()`, or both (the default). An orchestrating tool can be
-`["model"]`, so other tools cannot start it; a helper can be `["tools"]`, so
-the model is never offered it. A conversation's `modelTools` narrows which of
-its model-callable tools the model is offered, while other enabled tools stay
-callable by tools. Neither can widen what `tools` enables.
+`executeTool()`, or both (the default). A code mode tool is `["model"]`, so
+scripts cannot start scripts; tools behind code mode, such as MCP tools, can be
+`["tools"]`, so the model is never offered them. A conversation's `modelTools`
+narrows which of its model-callable tools the model is offered, for example
+only the code mode tool, while the others stay callable by tools. Neither can
+widen what `tools` enables.
 
 A `deferred` tool is not offered to the model until it is loaded: `modelTools`
 must name it, in its array or its `add`. Other tools can call it any time. A
@@ -4303,13 +4307,14 @@ tools in load order, so a load appends declarations to the transcript and the
 cached prefix holds. `@earendil-works/pi-durable/tool-search` provides the
 coding agent's `tool_search` (`createToolSearchExtension()`): it ranks
 `Agent.deferred` with the coding agent's tool ranking and loads the matches.
-The ranking is BM25 over tool names, descriptions, and parameter names and
+The ranking is BM25 over the tools' descriptions and parameter names and
 descriptions, with the name as a separate field: a tool matching more of the
 query's terms ranks above one matching fewer, a query term in the name
 outweighs any number of mentions in the description, a tool whose whole name
 after its last `__` is in the query gets a large bonus, and a query that is
-exactly a tool's name ranks it first. Use `tool_search` to discover deferred
-tools that are not in the current model-facing tool set.
+exactly a tool's name ranks it first. Code mode's `searchTools()` ranks the
+same way, with each tool's namespace text as a further, low-weight field. The `codemode` section does not
+list deferred tools; scripts find them with `searchTools()`.
 
 Tools reach files and processes only through `api.env`, never through an
 environment captured when the tool was built. The tool task builds it for each
@@ -4721,15 +4726,38 @@ reading the file) and their header declares dimensions within the limits;
 otherwise, and for BMP, it returns an error result (code `unsupported_image`).
 With one, `await processor.prepare(bytes, mimeType, limits)` returns the image fitted to the limits, or `undefined` for an error result; the
 diagnostic says when its format changed or it was resized, with the factor that
-maps coordinates back. The Photon processor decodes every image, returns it as
-it is when it is upright, inline, and within the limits, and otherwise
-re-encodes it as PNG or JPEG (JPEG first for JPEG sources). `@earendil-works/pi-durable/images` provides `createPhotonImages(wasm)`,
-on Photon's WebAssembly, given its module or bytes; `/images/node` reads the
-wasm from the installed package and prepares images in a worker thread, which
-exits after 30 s without images (`{ worker: false }` prepares them inline);
-`/images/cloudflare` imports it as a Workers module and prepares inline. Neither is loaded unless imported. A conversation whose model
-does not take images still gets the image; pi-ai replaces it with a placeholder
-in requests, and the diagnostic says so.
+maps coordinates back. Two processors come with the package, and both follow
+one policy (`src/images/encode.ts`): they decode every image, return it as it
+is when it is upright, inline, of the type it is declared as (read from its
+bytes, so an animated PNG or a JPEG-LS file is never returned as it is: an
+animated PNG reaches the model as a static PNG of its first frame, without a
+note; JPEG-LS neither decoder reads), and within the limits, and otherwise
+re-encode it at the largest size within the limits as PNG or JPEG at qualities
+80, 70, 55, 40 (JPEG first for JPEG sources), then 3/4 smaller at a time down
+to 1x1, until the base64 fits. `@earendil-works/pi-durable/images` provides
+`createPhotonImages(wasm)`, on Photon's WebAssembly, given its module or
+bytes: it decodes whole and resizes with Lanczos3, and its memory never
+shrinks. `/images/pi-images` provides `createPiImages(module)`, on
+`@earendil-works/pi-images`, given its compiled module or a promise of it: it
+reads the format from the bytes, streams PNG rows and decodes JPEG at a
+reduced size into an area filter, turns the image upright as it writes it, and
+keeps one library instance per burst of images, dropped `idleMs` after the
+last (default 1 s, an unreferenced timer; in a worker thread, as long as the
+thread lives, whose idle exit is the one clock); a trap of the instance (its
+512 MiB memory ceiling, a panic) answers `undefined`, any other error rejects,
+and either loses only that instance. `onDropped` (on the calling thread) is
+called once each time an instance is dropped, after the processor let go of
+it (after a failed image, in a task of its own, once the failure's frames,
+which still reach the instance, have unwound), so a host that wants the memory
+back before the engine's next collection can start one there. Each has a
+`/node` entry, which reads the wasm from the installed package and prepares
+images in a worker thread that exits after 30 s without images (`{ worker:
+false }` prepares them on the calling thread), and a `/cloudflare` entry,
+which imports the wasm as a Workers module and prepares on the calling thread
+(pi-images with `idleMs: 0`: no timer that only frees memory stays armed).
+None is loaded unless imported.
+A conversation whose model does not take images still gets the image; pi-ai
+replaces it with a placeholder in requests, and the diagnostic says so.
 
 Images reach the model in two other ways, which `/images/fit` fits with any
 processor before they are stored, so the transcript, and with it the provider's
@@ -4749,7 +4777,7 @@ image never reaches the transcript; its type is read from its bytes, and one
 the processor cannot prepare, or fails on, and malformed base64, is left out
 with a note. Unlike the coding agent, which keeps a tool's original image when
 it cannot process it, the image is left out: kept, it would fail every later
-request. `/images/fit` does not load Photon.
+request. `/images/fit` loads no processor.
 
 For text, `read` reads a file through `openBinaryReader`: image detection reads
 the header (and a PNG's chunk headers), `scanLines` counts and locates the
@@ -4847,8 +4875,10 @@ A conversation's prompt varies through its extension selection, its
 skills does not select the skills extension, and a cwd section renders
 `input.env.cwd`; no section checks whether it runs in a subagent.
 Renderers must be deterministic for equal inputs: any change in rendered text,
-such as an embedded timestamp, appends a system delta and invalidates provider
-prompt caches.
+such as an embedded timestamp, appends a system delta. That delta always costs
+tokens; on providers with mid-conversation system messages it follows the
+earlier messages and the cached prefix holds, while pi-ai folds it into the
+leading system prompt for the others, which can invalidate their prompt caches.
 
 Replay applies messages in transcript order. Non-empty `content` appends
 instructions. A section string adds or replaces that name without moving an
@@ -4856,12 +4886,20 @@ existing section; `null` removes it, and a later re-addition appends it to the
 ordered section map. Within one message, tool removals happen before additions,
 so a same-name replacement gets the new declaration and position.
 
-Preparation compares both values and order. If values can be patched without
-changing order, it emits the minimal patch. If shown and desired section order
-differ, one commit appends two `pi.system` entries: the first removes every
-shown section with `null`, and the second re-adds every desired section in
-desired order. This makes order-only changes and deletion/re-addition between
-requests replay exactly; merely restating equal values is insufficient.
+Preparation compares section values, not their order. It emits the minimal
+patch: each changed or new section's text and `null` for each section gone, in
+one `pi.system` entry, or nothing when the values are equal. A section keeps the
+place the model has it in, also when its value changes; one that is new, or
+comes back after a removal, appends. So between baselines the model may see the
+sections in the order they appeared rather than in the agent's order. Restoring
+that order would take removing every section and re-adding all of them, which
+re-sends the whole prompt (thousands of tokens kept in context until the next
+compaction) for no change in meaning; the next baseline restores it.
+
+```ts
+// shown: { a, c }; desired, in the agent's order: { a, b, c }
+{ sections: { b: "<b>…</b>" } } // one patch; replay shows a, c, b
+```
 
 A PR #9548 `SystemMessage` is always a patch, not a reset: it cannot remove
 previous `content` or restore section order merely by restating current values.
@@ -4870,23 +4908,24 @@ the case when the active context has a head marker and no `pi.system` entry
 was appended after that marker (has a higher ID), the new
 `pi.system` entry adds `ContextEdit` omissions for every earlier `pi.system`
 entry still retained after the cut. Its own message is then a complete baseline
-containing every desired section in order and every effective tool declaration.
+containing every desired section and every effective tool declaration, in the
+agent's order.
 Model-context replay sees the new baseline instead of the omitted retained
 deltas. Preparation writes this baseline even when it restates the replayed
 values, so every later preparation finds a `pi.system` entry after the marker.
-Head rebaselining takes precedence over ordinary order/value patching.
-Without a head cut, an order mismatch uses the two-entry remove/re-add sequence
-above; only when order already matches does preparation emit the minimal changed
-values and `null` removals.
+Head rebaselining takes precedence over the minimal patch.
 
-Tool changes are planned separately and ride on the last planned entry, or on
-one entry of their own when sections are unchanged. Declarations are compared
-with pi-ai `declarationsEqual()` and written with `toToolDeclaration()`, so
-application metadata never enters the transcript. A changed declaration is
-removed and re-added in the same message. Replay keeps retained tools in place
-and appends additions; when that would not yield the desired order, the message
-removes every offered tool and re-adds the desired tools in order. A head
-rebaseline adds every desired tool.
+Tool changes ride on the section patch's entry, or on one entry of their own
+when sections are unchanged. They are pi-ai's `getToolStateChanges()` between
+the offered tools and the desired ones, as the coding agent declares them:
+declarations are compared with `declarationsEqual()` and written with
+`toToolDeclaration()`, so application metadata never enters the transcript; a
+new declaration is added, a gone one removed, and a changed one removed and
+re-added in the same message. Order is not compared either: replay keeps the
+offered tools in place and appends additions (a changed declaration moves to
+the end), so the same tools in another order send nothing, and the offered
+order may differ from the agent's until the next baseline. A head rebaseline
+adds every desired tool.
 
 The rendered strings stored in historical `SystemMessage.sections` remain
 authoritative even if the current renderer changes. Pi-ai decides whether to
@@ -4932,6 +4971,141 @@ terminates the process and reopens the Session from durable state. Old and new
 Harness instances must never own the same Session concurrently: open the new one
 after the old one's `close()` resolved, when none of its invocation code runs
 any more (section 2.2).
+
+### 7.6 Code mode
+
+`@earendil-works/pi-durable/codemode` provides the `codemode` tool (`createCodemodeExtension({ sandbox })`):
+`callers: ["model"]`, `replay: "safe"`. Its argument is a script, run with
+pi-codemode's deterministic `sandbox.start()`. The script calls the agent's
+`callable` tools as `tools.<name>(args)`; each call is a nested call with key
+`c<id>`, the VM's own number for the call. As in the coding agent, a tool that
+declares `structuredOutputSchema` resolves with its `structuredOutput`, also on an
+error result that carries one (`bash` with a nonzero exit resolves with
+`{ output, exitCode, ... }`, which the script checks), and a schema-less tool
+resolves with its text output, images left out, as its declaration
+(`Promise<string>`) says. Every other error rejects, with the schema-less tool's
+text as message when it is not empty, else the error diagnostics' messages, and
+the value, if any, as `error.structuredOutput`. Which tools declare a schema is
+recorded in the start data, so a resumed script maps results as it began.
+
+When a schema-less nested tool reports `truncated`, the `codemode` result warns
+which tool returned partial text, including its `full_output` notice if supplied.
+The warnings are `nested_output_truncated` diagnostics, not part of the string
+returned to the script. Only the first five affected calls in call order are
+named; any additional calls are counted. Structured tools do not forward these
+warnings: a cut in their model-facing output need not affect their script value.
+
+The tool's description is fixed: the script environment and its globals. The
+extension's `codemode` prompt section lists the agent's `callable` tools as
+TypeScript declarations, ungrouped tools first, then every namespace a selected
+extension declares (`Extension.namespace`; a tool several extensions name belongs
+to the first one's), by name, as `## <name>` and its one-line description, listed
+also while it has no tools (an MCP server waiting for sign-in) and without tool
+counts, so the section changes only with the declared tools. A tool may declare a
+namespace of its own (`ToolRegistration.namespace`), over its extension's: one
+extension then groups its tools in several namespaces (one per MCP server). Such a
+namespace is listed only while one of its tools is there, so it comes and goes with
+its tools: the section changes then, as it does when an extension comes or goes. Deferred tools are
+never declared there. Declarations fit an inline budget of 3000 estimated tokens:
+every namespace places its cheapest tool before any places a second, and what does
+not fit is said so and found with `searchTools()`. A namespace's `instructions`
+are returned by `describeNamespace()` only; `searchTools()` searches its name,
+description and instructions. Scripts find
+tools with `ALL_TOOLS`, `searchTools(query, { limit?, namespace? })` (BM25),
+`describeTool(name)`, and `describeNamespace(name)`, answered from the start
+data and journaled like other globals. The result's content is a
+`Script completed`/`Script failed` header with the wall time since
+`startedAt`, the text items (`==> text N/M <==` when there are several), the
+`console` lines in one `<console_output>` block, the returned value, and on
+failure the error with the calls already made. Text past `max_output_tokens`
+(default 10000) keeps its start and end, the complete text written to a file
+(`details.fullOutputPath`); images are saved to files, their paths next to them.
+The Harness cuts a result past the tool's `outputLimits` (4 MiB, 100,000 lines)
+without such a file, so the text is also cut when it exceeds 1 Mi characters or
+the line limit, whatever `max_output_tokens` says. The files go to a temp
+directory of the environment that the run creates once and records in its run
+document (`outputDir`) before writing to it, under fixed names (`output.txt`,
+`image-<n>.<ext>`): a rerun after a crash overwrites them instead of adding new
+ones.
+
+With `models` (default on), scripts get the model catalog
+(`models.getModelsOfType`, `getAvailableOfType`, `getModelOfType`; journaled
+globals, configured `headers` removed) and `models.classify()` and
+`models.generateImages()`. Those two are paid effects, so each runs as an
+internal tool of the extension, `pi.codemode.models.classify` and
+`pi.codemode.models.generateImages` (`callers: ["tools"]`): the code mode tool
+turns the script's call of the global into a nested call of the tool, which then
+has its own task, live row, abort, usage accounting, and replay policy. Tools
+named `pi.codemode.*` are recorded in the start data as `hidden`: never in the
+section, `tools`, `ALL_TOOLS`, or tool search. They declare a schema, so like any
+such tool they resolve with the model's result whatever its `stopReason`, which
+the script checks; their rows show a failed one as an error. At most four such
+calls of one script run at once, and a call waiting for a slot when the script
+has ended is not started. A script that
+received generated images and showed none gets a note in its result. The tool's
+declaration carries the Lark grammar of the script source as
+`constrainedSampling`, which pi-ai applies for models that support it.
+
+The result's \`details\` list the script's tool calls in call order
+(\`CodemodeToolDetails\`: id, name, cut arguments, status \`ok\`/\`error\`/
+\`cancelled\`, duration, cut error), written once with the result; a call still
+running or not yet launched when the script ended is \`cancelled\`. While the
+script runs, UIs show its nested calls from \`pi.live.nestedTools\`.
+
+Three documents, two of them scoped to the code mode call's task:
+
+- `pi.codemode.run`: `start`, written once before the VM starts (module
+  version, `startedAt`, seed, the VM's fingerprint once reported, the deadline
+  from `timeout_ms`, the tools and globals the script sees, the store
+  snapshot), and `result`, the outcome, written once.
+- `pi.codemode.journal`: `entries`, one per result delivered to the VM, in
+  delivery order: the call's ID, the clock value, `issuedAfter` (the calls the VM
+  had issued after processing it, from its acknowledgment), and for a global its
+  name, arguments, and outcome; and `firstIssued`, the calls the VM had issued
+  after the script's first run.
+- `pi.codemode.store`: conversation-scoped, `history: "rewindable"`,
+  `fork: "asOf"`; a successful script's `store()` writes are applied per key in
+  the transaction that writes its `result`.
+
+Live, a finished call's result is appended to the journal and then delivered as
+result number `entry index + 1`, with the clock at the entry's time; one journal
+commit is in flight at a time and later results join the next. Acknowledged
+counts are recorded with the next journal commit, or at once when the VM has
+processed everything delivered. A call is launched only once the count of the
+drain that made it is committed, so every key an attempt admitted is at most its
+last recorded count.
+
+A run the sandbox ends as `aborted` without the call having asked for it (the
+host closed the sandbox, for example before closing the Harness) decides
+nothing: the call stores no outcome and ends with its invocation, so a later
+attempt replays the script.
+
+A rerun (`execute()` after recovery) returns a stored `result` without a VM.
+Otherwise it ends the call with a stored error result, admitting no new nested
+call, when the module version differs or the deadline passed; it starts the VM
+from `start` and does the same when the fingerprint the VM reports differs, before
+delivering or reattaching anything. It then delivers the journal in order, each
+entry once the VM has issued its call; a tool's result comes from its nested
+call by key, a global's from the journal after comparing name and arguments.
+Calls the journal does not have are held until the last journaled result is
+acknowledged. Divergence ends the call with a stored error result, then stops the
+VM with an error the script cannot catch: a count that differs from a recorded
+`issuedAfter`, a VM that waits without having issued the next entry's call, a
+key or global called with another name or arguments, or a script that ends while
+processing an entry whose `issuedAfter` was recorded (or during its first run
+with a non-empty journal), or before issuing a call that a later entry answers.
+A live call whose key an earlier attempt admitted with another tool or other
+arguments diverges the same way. Every recorded count, `firstIssued`
+included, must equal the replay's. On a rerun, live calls are held until the
+acknowledgment of the last journaled result, or of the first run when the
+journal is empty; by then the counts have matched, so the script has made every
+call an earlier attempt could have admitted. Every held call's key is checked
+against its stored nested call, whatever the call's target, and only when none
+differs are they launched; later calls are new. Nothing is admitted or delivered once the run
+has its outcome. A script that ends before using every entry
+is otherwise fine: the live run ended there too. A count the replay acknowledges
+but the journal lacks is recorded with the first live commit. Nested calls admitted before the restart may
+resume on their own whatever the rerun decides; the call's cleanup aborts them.
 
 ## 8. Built-in tasks
 
@@ -5021,8 +5195,11 @@ type LiveState = {
     attempt: number;
     /** Committed throttled partial of the in-flight response. */
     message?: JsonRepresentation<AssistantMessage>;
-    /** Durable backoff before the next attempt. */
-    retry?: { at: number; error: string };
+    /**
+     * Durable backoff before the next attempt: scheduled `from` (the scheduling commit's `now`), due `at`, so a client
+     * that joins during it can show how much of it has passed.
+     */
+    retry?: { from: number; at: number; error: string };
     /** Provider-side deferred response being polled. */
     deferred?: { pollAt: number };
   };
@@ -5127,18 +5304,18 @@ type CompactionStatus = {
   /** Whether a generation waits for it: a compaction the generation owns. */
   blocking: boolean;
   attempt: number;
-  /** Durable backoff before the next summarization attempt. */
-  retry?: { at: number; error: string };
+  /** Durable backoff before the next summarization attempt: scheduled `from`, due `at`, as `generation.retry`. */
+  retry?: { from: number; at: number; error: string };
 };
 ```
 
 | field | value |
 |---|---|
 | kind | `pi.live` |
-| version | `3` |
+| version | `4` |
 | scope/history/fork | conversation, `latest`, `initial` |
 | `initial()` | `{}` |
-| `migrate()` | from version 1: `reason` of each `compactions` status and of `compactionFailure` renamed `trigger`; from versions 1 and 2: `run.turns` set to `0` where it is missing (section 3.6); `run.first`, `run.afterRun`, `run.yield`, `runFailure.first`, and the parked slot statuses are additions and need no step |
+| `migrate()` | from version 1: `reason` of each `compactions` status and of `compactionFailure` renamed `trigger`; from versions 1 and 2: `run.turns` set to `0` where it is missing (section 3.6); from versions 1 to 3: a pending `generation.retry` and each `compactions` status's `retry` get `from` set to their `at` (the start is unknown: a backoff shown as due); `run.first`, `run.afterRun`, `run.yield`, `runFailure.first`, and the parked slot statuses are additions and need no step |
 | checkpoint | complete base whenever nothing runs: `generation` absent and no `running` tool or nested slot |
 | view mount | `docs["pi.live"]` |
 | created | with every Harness conversation (section 2.2) |
@@ -5326,7 +5503,7 @@ The run's inputs live in `pi.live.run`, not in the task input.
   sent. Only roles count: a `length` answer with only text ends the context,
   while one with tool calls is followed by the error results synthesized for
   its calls (section 2.1), so a continue answers those. Otherwise one commit appends
-  the planned `pi.system` entries and moves to `request` with the new tail as
+  the planned `pi.system` entry, if any, and moves to `request` with the new tail as
   `cutoff`, the agent's model and thinking level, and the settings' stream
   options. These stay fixed for this request attempt; a retry prepares again. `compacted` carries over to
   `request`, `retry`, `poll`, and the next `prepare`.
@@ -5337,7 +5514,7 @@ The run's inputs live in `pi.live.run`, not in the task input.
   appended after the head marker (all qualify without one) and whose usage is
   nonzero: pi-ai `calculateContextTokens()` of its usage, plus pi-ai
   `estimateMessageTokens()` of every context message after it and of the planned
-  system messages. Its request included the marker, because a head is placed
+  system message. Its request included the marker, because a head is placed
   only while no request is in flight. Without such a message, every message is
   estimated. Both thresholds apply only when range selection finds a cut.
   - Above `contextWindow - reserveTokens`, the blocking threshold: instead of
@@ -5369,7 +5546,7 @@ The run's inputs live in `pi.live.run`, not in the task input.
   the conversion makes immediate. When the host died
   while this request was in flight (the record's `restarts`, section 5.4), the
   attempt failed: that commit also either sleeps at `retry` until
-  `now + retryDelayMs(policy, attempt)`, with `pi.live.generation.retry` saying
+  `now + retryDelayMs(policy, attempt)`, with `pi.live.generation.retry` from `now` saying
   "The host stopped while the model was answering, on attempt N", when the
   retry policy allows another attempt, or settles the inputs `unanswered` and
   ends the run with `runFailure` reason `interrupted` and that text, failing the
@@ -5443,7 +5620,8 @@ The run's inputs live in `pi.live.run`, not in the task input.
   - `error` that `isRetryableAssistantError()` accepts while the settings'
     retry policy allows another attempt (`enabled` and `attempt <= maxRetries`,
     so `maxRetries` counts retries after the first attempt): append the error entry and sleep
-    (section 5.6) until `until = now + retryDelayMs(policy, attempt)` at `retry`.
+    (section 5.6) until `until = now + retryDelayMs(policy, attempt)` at `retry`, with `pi.live.generation.retry`
+    `{ from: now, at: until, error }`.
   - any other `error`, or `aborted` without an abort mark: append the error
     entry, settle the inputs `unanswered` with `model_error`, remove `run` and
     `generation`, and fail.
@@ -5893,7 +6071,7 @@ Phases:
     as below.
   - `error` that `isRetryableAssistantError()` accepts while the settings'
     retry policy, read at classification, allows another attempt: sleep (section 5.6) until `until = now +
-    retryDelayMs(policy, attempt)` at `retry`, and set the status's `attempt` and `retry`.
+    retryDelayMs(policy, attempt)` at `retry`, and set the status's `attempt` and `retry` (`from: now`, `at: until`).
   - anything else, including a `length` stop, which leaves the summary
     incomplete: fail with `model_error`.
 - `retry` runs once the sleep is due and returns to `summarize` with the next
@@ -6090,6 +6268,12 @@ the error), or, for a task document, right after the retirement change of the
 commit that makes its task terminal, at that commit's publication (`ended`).
 `detach()` is idempotent, and nothing follows it, not even the rest of the
 commit underway; a detached observer is referenced by nothing of the Session.
+`detach` needs no receiver: an adapter may keep it alone (Chord's `self.follow`
+does). The Session keeps of an attached observer only what later changes need,
+never the observation's first `value`: a view's mount keeps each observer's
+latest window, from which its next is derived, and the graph and a document their
+current value, so a first value nothing else holds is collected once a later one
+replaced it.
 `context` governs only the attachment: cancelling it while attaching rejects
 the attachment and leaves nothing attached; cancelling it afterwards does
 nothing, and `detach()` ends the observation.
@@ -6919,15 +7103,27 @@ markers in one write of `main.jsonl`; reads wait while it appends.
 JSONL creation accepts an `fsync` option that defaults to `false`. Without
 `fsync`, it guarantees ordinary process-crash consistency, not survival of
 power, host, kernel, or filesystem failure. With `fsync: true`, the backend
-appends all affected sidecar records, flushes each affected sidecar, and only
-then appends the main marker. Ordinary publication does not explicitly flush
-`main.jsonl`; an acknowledged tail commit may therefore still disappear, but a
-marker that survives should not overtake its sidecar data. A main-only commit has
-no sidecars to flush. Before destructive reclamation with `fsync: true`, the
-backend flushes `main.jsonl` once so the authorizing marker cannot disappear
-while its replacement or removal survives. If that flush fails, the committed
-state remains published and reclamation is deferred. A non-empty temporary
-replacement is also flushed before rename.
+appends all affected sidecar records, flushes each affected sidecar, flushes the
+storage directory (`flushDir`) when the commit created a sidecar or appends to
+one a reclamation renamed or removed since, and only then appends the main
+marker: a sidecar's content and its name both reach the disk before the marker
+that confirms it. A lost reclamation rename alone is harmless (the old file
+still holds every confirmed record); appends after it are not, which is why the
+next commit to that sidecar flushes the directory first. A writable open with
+`fsync: true` flushes the parent of each directory it made, creates `main.jsonl`
+if missing, and flushes the directory once, after recovery: every name it lists,
+`main.jsonl` among them, is then on disk before any marker it writes, and before
+a reclamation destroys records on the strength of those markers. An open that
+stopped between creating a directory and flushing its parent leaves that name to
+the system's own write-back: the next open made nothing to flush. Ordinary
+publication does not explicitly flush `main.jsonl`; an acknowledged tail commit
+may therefore still disappear, but a marker that survives should not overtake
+its sidecar data. A main-only commit has no sidecars to flush. Before
+destructive reclamation with `fsync: true`, the backend flushes `main.jsonl`
+once so the authorizing marker cannot disappear while its replacement or removal
+survives. If that flush fails, the committed state remains published and
+reclamation is deferred. A non-empty temporary replacement is also flushed
+before rename.
 
 Recovery:
 
@@ -7046,7 +7242,7 @@ These are contracts, not invitations to add defensive machinery:
   `admit(tx, draft)`, before its table writes; one submitted outside a commit
   should carry a stable `requestId`, as a rerun after a crash submits it again.
 - **Hook memo names:** hooks share the asking task's memo namespace with the
-  task and other hooks. Prefix memo names; `pi.` is the Harness's.
+  task and other hooks. Prefix memo names; `pi.` is pi core's.
 - **Work before a park:** a crash after a tool's external call and before its
   park is stored reruns a replay-safe `execute()`. Use an idempotency key the
   tool owns, memoized before the call.
@@ -7067,8 +7263,8 @@ These are contracts, not invitations to add defensive machinery:
   registry changes, so its side effects are idempotent, its deadlines are
   memoized, and an approval binds to the arguments it saw.
 - **Awaiting a parked nested call:** a caller awaiting `executeTool()` with
-  `wait: true`, keeps its invocation while the nested call is parked; only
-  parking on handles frees it.
+  `wait: true`, as code mode does, keeps its invocation while the nested call is
+  parked; only parking on handles frees it.
 - **A parked call keeps its run busy:** new messages queue and are placed after
   the round; Stop is the way out.
 - **Idle hosts:** a host whose process exits when idle hands its next `at` to
@@ -7118,10 +7314,12 @@ These are contracts, not invitations to add defensive machinery:
   outcome. Never reference a task-scoped document retired by that same outcome.
 - **Raw transcript:** view entries are not model context. Rendering edits,
   display-only entries, and model filtering require the appropriate reducer.
-- **Reserved `pi.` names:** task names, document kinds, and entry kinds starting
-  with `pi.` belong to built-ins by convention. Nothing enforces it; reusing one
-  collides with Harness behavior, such as `pi.system` entries being replayed as
-  system messages.
+- **Reserved `pi.` names:** task names, document kinds, entry kinds, and memo
+  names starting with `pi.` are reserved for pi core: the Harness's built-ins
+  and the pi app built on Durable (its plugins name theirs `pi.<plugin>.<name>`).
+  Others name theirs under a prefix of their own. This is a convention: nothing
+  enforces it, and reusing a built-in name collides with Harness behavior, such
+  as `pi.system` entries being replayed as system messages.
 - **Early resource disposal:** uninstalling or replacing an extension only stops
   new use. Freeing resources immediately can fail calls that are still running.
 - **Guards left out of a selection:** a conversation with an array selection
@@ -7139,11 +7337,18 @@ These are contracts, not invitations to add defensive machinery:
   environment again, with the conversation's current `cwd`, which may differ
   from the first attempt's.
 - **Moving default selections:** a conversation on the default selection changes
-  whenever the settings or the installed extensions change; each change appends
-  `pi.system` entries and misses the provider prompt cache.
+  whenever the settings or the installed extensions change; each change of a
+  section's text or a tool's declaration appends a `pi.system` entry (a change
+  of order alone appends nothing). The entry costs tokens. A section change
+  keeps the cached prefix on providers with mid-conversation system messages;
+  on the others pi-ai folds it into the leading system prompt, which can miss
+  the provider prompt cache. A tool change may rewrite the request's top-level
+  tool list, which can miss it even on a provider with mid-conversation system
+  messages.
 - **Unstable prompt text:** a section renderer whose output changes without a
-  real content change, for example by embedding the time, appends system deltas
-  and defeats provider prompt caching.
+  real content change, for example by embedding the time, appends a system delta
+  at every request: tokens every time, and on providers without mid-conversation
+  system messages a prompt cache miss every time.
 - **Non-cooperative code at close:** close joins every invocation. A task
   handler, tool, or hook that ignores its signal keeps `close()` pending and
   Storage open until it returns; cancelling the close wait does not end it.

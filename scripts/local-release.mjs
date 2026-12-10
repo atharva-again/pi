@@ -13,8 +13,8 @@ import { execNpmSync } from "./npm-command.mjs";
 function printUsage() {
 	console.log(`Usage: node scripts/local-release.mjs [options]
 
-Builds and packs workspace packages, then installs the tarballs into isolated
-directories outside the repository to validate the local distribution.
+Builds and packs the publishable packages, then installs the tarballs into
+isolated directories outside the repository for local release testing.
 
 Options:
   --out <dir>          Output directory. Defaults to a new directory under ${tmpdir()}
@@ -34,22 +34,17 @@ function currentBinaryPlatform() {
 	throw new Error(`Unsupported binary platform: ${process.platform} ${process.arch}`);
 }
 
-function buildBunBinary(targetDirectory, archiveDirectory) {
+function buildBunBinaryRelease(targetDirectory, archiveDirectory) {
 	const platform = currentBinaryPlatform();
 	const binaryBuildDirectory = join(archiveDirectory, "binary-build");
-	execFileSync(
-		"bash",
-		[
-			"./scripts/build-binaries.sh",
-			"--skip-install",
-			"--skip-build",
-			"--platform",
-			platform,
-			"--out",
-			binaryBuildDirectory,
-		],
-		{ stdio: "inherit" },
-	);
+	execFileSync("bash", ["./scripts/build-binaries.sh",
+		"--skip-install",
+		"--skip-build",
+		"--platform",
+		platform,
+		"--out",
+		binaryBuildDirectory,
+	], { stdio: "inherit" });
 	rmSync(targetDirectory, { force: true, recursive: true });
 	cpSync(join(binaryBuildDirectory, platform), targetDirectory, { recursive: true });
 	const archiveName = platform.startsWith("windows-") ? `pi-${platform}.zip` : `pi-${platform}.tar.gz`;
@@ -114,23 +109,17 @@ const binaryDirectory = join(outDir, "bun");
 const nodeInstallDirectory = join(outDir, "node");
 const bunInstallDirectory = join(outDir, "bun-install");
 
-if (!options.skipTest) {
-	if (!process.env.PI_ENV_DAEMON) {
-		execNpmSync(["run", "build:daemon", "--workspace=@earendil-works/pi-env"], { cwd: repoRoot, stdio: "inherit" });
-	}
-	execFileSync("bash", ["./test.sh"], { cwd: repoRoot, stdio: "inherit" });
-}
+if (!options.skipTest) execFileSync("bash", ["./test.sh"], { cwd: repoRoot, stdio: "inherit" });
 
 let binaryPlatform;
 if (!options.skipInstall) {
-	binaryPlatform = buildBunBinary(binaryDirectory, outDir);
-	const validationRoot = mkdtempSync(join(tmpdir(), "pi-local-distribution-consumers-"));
+	binaryPlatform = buildBunBinaryRelease(binaryDirectory, outDir);
+	const validationRoot = mkdtempSync(join(tmpdir(), "pi-local-release-consumers-"));
 	try {
 		for (const pkg of artifactSet.packages) {
-			const directory =
-				pkg.name === codingAgentName
-					? nodeInstallDirectory
-					: join(validationRoot, "npm", packageConsumerDirectoryName(pkg.name));
+			const directory = pkg.name === codingAgentName
+				? nodeInstallDirectory
+				: join(validationRoot, "npm", packageConsumerDirectoryName(pkg.name));
 			installConsumer({ artifactSet, directory, packageNames: [pkg.name] });
 			smokeTestNpmConsumer({ artifactSet, directory, packageName: pkg.name });
 			if (pkg.name === codingAgentName) smokeTestCodingAgent(directory);
@@ -147,7 +136,7 @@ if (!options.skipInstall) {
 	}
 }
 
-console.log(`\nLocal distribution artifacts created: ${outDir}`);
+console.log(`\nLocal release artifacts created: ${outDir}`);
 console.log(`Manifest: ${artifactSet.manifestPath}`);
 console.log("\nTarballs:");
 for (const pkg of artifactSet.packages) console.log(`  ${pkg.tarballPath}`);

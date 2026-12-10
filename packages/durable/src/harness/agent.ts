@@ -100,7 +100,7 @@ export async function configure(tx: Tx, conversationId: ConversationId, change: 
  * each name it lacks appended, and `{ remove }` loses the names. An unset `tools` already enables every tool, so nothing
  * is written for it. An unset or object `modelTools` also gets each name appended to its `add`, which loads deferred
  * tools and has no effect for others. By name, without the registry: a tool that is not registered now, such as one of
- * an extension that is still loading, is offered once it is registered.
+ * an MCP server that is reconnecting, is offered once it is again.
  */
 export async function addTools(tx: Tx, conversationId: ConversationId, added: readonly string[]): Promise<void> {
 	const state = await tx.doc(AgentDoc, conversationId);

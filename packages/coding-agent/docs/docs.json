@@ -95,6 +95,10 @@
             {
               "title": "Use Pi Packages",
               "path": "packages.md"
+            },
+            {
+              "title": "Connect MCP Servers",
+              "path": "mcp.md"
             }
           ]
         },
@@ -137,6 +141,10 @@
           "path": "cli.md"
         },
         {
+          "title": "Codemode",
+          "path": "codemode.md"
+        },
+        {
           "title": "Slash Commands",
           "path": "slash-commands.md"
         },
@@ -159,6 +167,10 @@
         {
           "title": "Providers",
           "path": "providers.md"
+        },
+        {
+          "title": "Subscriptions",
+          "path": "subscriptions.md"
         },
         {
           "title": "Session File Format",

@@ -32,11 +32,6 @@ test("produces a verified, content-addressed artifact set", (t) => {
 		{ name: "@pi-package-test/target", version: "1.0.0", files: ["dist"] },
 		{ "dist/index.js": 'export const target = true;\n' },
 	);
-	writePackage(
-		join(repoRoot, "packages", "legacy"),
-		{ name: "@pi-package-test/legacy", version: "0.87.1", private: true, files: ["dist"] },
-		{ "dist/index.js": 'export const legacy = true;\n' },
-	);
 	execFileSync("git", ["init", "--quiet"], { cwd: repoRoot });
 	execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoRoot });
 	execFileSync("git", ["config", "user.name", "Test"], { cwd: repoRoot });

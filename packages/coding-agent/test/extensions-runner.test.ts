@@ -84,6 +84,7 @@ describe("ExtensionRunner", () => {
 		sendMessage: () => {},
 		sendUserMessage: () => {},
 		appendEntry: () => {},
+		appendUsage: () => {},
 		setSessionName: () => {},
 		getSessionName: () => undefined,
 		setLabel: () => {},
@@ -923,7 +924,7 @@ describe("ExtensionRunner", () => {
 		});
 	});
 
-	// #10285: renderers can resolve calls before their tools are registered.
+	// Issue #10285: the MCP extension renders calls to tools that are not registered.
 	it("resolves tool renderers in extension load order, each able to defer to the next", async () => {
 		const runtime = createExtensionRuntime();
 		const eventBus = createEventBus();

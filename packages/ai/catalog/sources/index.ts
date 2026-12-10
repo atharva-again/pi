@@ -75,6 +75,5 @@ export async function loadCatalogSources(strict: boolean): Promise<CatalogSource
 	});
 	if (strict && openRouter.images.length === 0) throw new Error("OpenRouter API returned no usable image models");
 	const aiGateway = await load("Vercel AI Gateway models", fetchAiGatewayCatalog, { chat: [], classifiers: [] });
-
 	return { modelsDev, modelsDevDecisions, openRouter, aiGateway, nvidiaModelIds };
 }

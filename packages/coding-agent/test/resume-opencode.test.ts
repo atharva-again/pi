@@ -142,7 +142,7 @@ function createCommandHarness(
 	let parentSessionOption = false;
 	const cwd = options.cwd ?? CWD;
 	const current = SessionManager.inMemory(cwd);
-	const baseModel = getModel("anthropic", "claude-sonnet-4-5");
+	const baseModel = getModel("anthropic", "claude-sonnet-5-5");
 	if (!baseModel) throw new Error("test model not found");
 	const model = { ...baseModel, contextWindow: options.modelContextWindow ?? baseModel.contextWindow };
 

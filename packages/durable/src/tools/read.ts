@@ -43,7 +43,10 @@ const readSchema = obj(
 
 export type ReadToolInput = Static<typeof readSchema>;
 
-/** Text files return text; image files return an image block. */
+/**
+ * What programs such as code mode scripts get: the text of a text file, or the image block of an image, which code
+ * mode's `image()` shows.
+ */
 const readStructuredOutputSchema = union([
 	str(),
 	obj({ type: lit("image"), data: str(), mimeType: str() }, { open: true }),

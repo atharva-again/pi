@@ -171,7 +171,7 @@ export async function runPrintMode(runtimeHost: AgentSessionRuntime, options: Pr
 		return 1;
 	} finally {
 		// Keep the signal handlers until disposal is done: without one, a signal would kill the
-		// process mid-dispose (for example during a pending credential refresh).
+		// process mid-dispose (for example during a pending MCP token refresh).
 		await disposeRuntime();
 		for (const cleanup of signalCleanupHandlers) {
 			cleanup();

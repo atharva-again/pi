@@ -536,10 +536,7 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 
 	it("warns about a stale provider login during update --models and keeps the refresh successful", async () => {
 		const errors = new Map<string, Error>([
-			[
-				"test-oauth",
-				new ModelsError("oauth", "OAuth refresh failed for test-oauth", { cause: new Error("invalid_grant") }),
-			],
+			["radius", new ModelsError("oauth", "OAuth refresh failed for radius", { cause: new Error("invalid_grant") })],
 		]);
 		const refresh = vi.fn(async () => ({ aborted: false, errors }));
 		vi.spyOn(ModelRuntime, "create").mockResolvedValue({ refresh } as unknown as ModelRuntime);
@@ -550,10 +547,8 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 		await expect(runPackageCommandDirectly(["update", "--models"])).resolves.toBeUndefined();
 
 		const warnings = warnSpy.mock.calls.map(([message]) => String(message)).join("\n");
-		expect(warnings).toContain(
-			"skipped model catalog for test-oauth: OAuth refresh failed for test-oauth: invalid_grant",
-		);
-		expect(warnings).toContain("pi auth login test-oauth");
+		expect(warnings).toContain("skipped model catalog for radius: OAuth refresh failed for radius: invalid_grant");
+		expect(warnings).toContain("pi auth login radius");
 		expect(logSpy.mock.calls.map(([message]) => String(message)).join("\n")).toContain("Model catalogs refreshed");
 		expect(errorSpy).not.toHaveBeenCalled();
 		expect(process.exitCode).toBeUndefined();
@@ -561,7 +556,7 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 
 	it("fails update --models when a catalog refresh fails for a reason other than a stale login", async () => {
 		const errors = new Map<string, Error>([
-			["test-oauth", new ModelsError("oauth", "OAuth refresh failed for test-oauth")],
+			["radius", new ModelsError("oauth", "OAuth refresh failed for radius")],
 			["openrouter", new Error("OpenRouter model list request failed: 500")],
 		]);
 		const refresh = vi.fn(async () => ({ aborted: false, errors }));
@@ -575,7 +570,7 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 		expect(stderr).toContain(
 			"Could not refresh model catalogs: openrouter: OpenRouter model list request failed: 500",
 		);
-		expect(stderr).not.toContain("test-oauth");
+		expect(stderr).not.toContain("radius");
 		expect(process.exitCode).toBe(1);
 	});
 
@@ -629,7 +624,7 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 			cwd: projectDir,
 			agentDir,
 			settingsManager,
-			builtinExtensions: ["llama.cpp", "tool-search"],
+			builtinExtensions: ["llama.cpp", "mcp"],
 		}).resolve();
 		const selector = new ConfigSelectorComponent(
 			{ global: resolvedPaths, project: resolvedPaths },
@@ -655,13 +650,13 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 
 	it("cycles project built-in extension overrides in config local mode", async () => {
 		const storage = new InMemorySettingsStorage();
-		storage.withLock("global", () => JSON.stringify({ extensions: ["-builtin:tool-search"] }));
+		storage.withLock("global", () => JSON.stringify({ extensions: ["-builtin:mcp"] }));
 		const settingsManager = SettingsManager.fromStorage(storage, { projectTrusted: true });
 		const resolvedPaths = await new DefaultPackageManager({
 			cwd: projectDir,
 			agentDir,
 			settingsManager,
-			builtinExtensions: ["tool-search"],
+			builtinExtensions: ["mcp"],
 		}).resolve();
 		const selector = new ConfigSelectorComponent(
 			{ global: resolvedPaths, project: resolvedPaths },
@@ -677,9 +672,9 @@ if (process.platform !== "win32") fs.chmodSync(piPath, 0o755);
 
 		const list = selector.getResourceList();
 		list.handleInput(" ");
-		expect(settingsManager.getProjectSettings().extensions).toEqual(["+builtin:tool-search"]);
+		expect(settingsManager.getProjectSettings().extensions).toEqual(["+builtin:mcp"]);
 		list.handleInput(" ");
-		expect(settingsManager.getProjectSettings().extensions).toEqual(["-builtin:tool-search"]);
+		expect(settingsManager.getProjectSettings().extensions).toEqual(["-builtin:mcp"]);
 		list.handleInput(" ");
 		expect(settingsManager.getProjectSettings().extensions).toEqual([]);
 	});
