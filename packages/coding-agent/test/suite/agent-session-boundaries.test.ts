@@ -262,7 +262,8 @@ describe("AgentSession actionable boundaries", () => {
 
 		await harness.session.prompt("start");
 
-		expect(snapshots).toHaveLength(2);
+		// Two boundary entries, then the run's work_duration entry.
+		expect(snapshots).toHaveLength(3);
 		expect(snapshots.every((snapshot) => snapshot.includes("committed context"))).toBe(true);
 	});
 

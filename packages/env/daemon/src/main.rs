@@ -1,6 +1,7 @@
 //! pi-env: a small daemon that gives a Pi Durable host an execution environment on this machine over stdin/stdout
 //! (docs/protocol.md). Started as `pi-env serve --token <hex>`, usually through `ssh`; `pi-env agent` serves the same
-//! sessions through a Radius relay instead (docs/agent.md).
+//! sessions through a Radius relay instead (docs/agent.md), and `pi-env http` makes HTTP requests from this machine
+//! (docs/http.md).
 
 mod agent;
 mod decode;
@@ -8,37 +9,53 @@ mod errors;
 mod exec;
 mod frame;
 mod fs;
+mod http;
+mod http1;
+mod kept;
+mod link;
 mod list;
+mod net;
 mod output;
+mod paths;
 mod process;
 mod pty;
 mod scan;
+mod search;
+mod staged;
 mod sys;
 mod watch;
 mod window;
 
 use errors::Failure;
 use exec::Control;
-use frame::{CANCEL, ERROR, Frame, PING, REQUEST, RESULT};
+use frame::{CANCEL, ERROR, Frame, REQUEST, RESULT};
 use output::Output;
 use serde_json::{Value, json};
+use staged::StagedWrite;
 use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs::{File, ReadDir};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const PROTOCOL: u64 = 1;
-/// Operations added after protocol 1's first release; clients check `hello.features` before using them.
-const FEATURES: &[&str] = &["listFiles", "process", "fsyncdir"];
+/// Operations added after protocol 1's first release; clients check `hello.features` before using them. `pty` marks
+/// terminals on every system (Windows' daemons before it answered `pty` with `ENOTSUP`), `keptPty` kept terminals
+/// (Windows' daemons before it had none), `stagedWrite` `write`'s `stage` with `stageChunk` and `commit`.
+const FEATURES: &[&str] = &[
+    "listFiles",
+    "process",
+    "fsyncdir",
+    "search",
+    "pty",
+    "keptPty",
+    "stagedWrite",
+];
 /// The npm package version this daemon ships with (build.rs).
 const VERSION: &str = env!("PI_ENV_VERSION");
-const PING_INTERVAL: Duration = Duration::from_secs(5);
-const SILENCE_LIMIT_MS: u64 = 30_000;
 const SCAN_CHUNK: usize = 64 * 1024;
 /// Threads for file operations; commands run on their own threads.
 const WORKERS: usize = 16;
@@ -70,6 +87,8 @@ struct DirHandle {
 enum Handle {
     File(Arc<FileHandle>),
     Dir(Arc<Mutex<DirHandle>>),
+    Search(Arc<search::Search>),
+    Staged(Arc<StagedWrite>),
 }
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -87,11 +106,29 @@ struct Server {
     processes: process::Processes,
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or(0)
+/// The answer to `hello`, in every mode: the machine, this binary and the operations `features` names.
+fn hello(tmpdir: &str, features: &[&str]) -> Value {
+    let mut hello = json!({
+        "protocol": PROTOCOL,
+        "version": VERSION,
+        "os": env::consts::OS,
+        "arch": env::consts::ARCH,
+        "home": sys::home(),
+        "separator": sys::PATH_SEPARATOR,
+        "tmpdir": tmpdir,
+        "cwd": sys::cwd(),
+        "driveCwds": sys::drive_cwds(),
+        "pid": std::process::id(),
+        // How a client starts this binary's other modes (`pi-env http`); absent if the system cannot tell.
+        "exe": env::current_exe().ok().map(|path| path.to_string_lossy().into_owned()),
+        "features": features,
+    });
+    // Windows: where the user's local data is, which places Pi's folders there (docs/paths.md). Left out elsewhere and
+    // when unset, as clients read an absent field.
+    if let Some(data_home) = env::var("LOCALAPPDATA").ok().filter(|_| cfg!(windows)) {
+        hello["dataHome"] = json!(data_home);
+    }
+    hello
 }
 
 fn field<'a>(json: &'a Value, key: &str) -> Result<&'a str, Failure> {
@@ -114,7 +151,15 @@ impl Server {
     fn file(&self, json: &Value) -> Result<Arc<FileHandle>, Failure> {
         match self.handles.lock().unwrap().get(&number(json, "handle")?) {
             Some(Handle::File(file)) => Ok(file.clone()),
-            Some(Handle::Dir(_)) => Err(Failure::new("EBADF", "not a file handle")),
+            Some(_) => Err(Failure::new("EBADF", "not a file handle")),
+            None => Err(Failure::new("EBADF", "unknown handle")),
+        }
+    }
+
+    fn staged(&self, json: &Value) -> Result<Arc<StagedWrite>, Failure> {
+        match self.handles.lock().unwrap().get(&number(json, "handle")?) {
+            Some(Handle::Staged(staged)) => Ok(staged.clone()),
+            Some(_) => Err(Failure::new("EBADF", "not a staged write handle")),
             None => Err(Failure::new("EBADF", "unknown handle")),
         }
     }
@@ -151,24 +196,23 @@ impl Server {
         let op = json["op"].as_str().unwrap_or_default();
         let plain = |value: Result<Value, Failure>| value.map(|value| (value, Vec::new()));
         match op {
-            "hello" => plain(Ok(json!({
-                "protocol": PROTOCOL,
-                "version": VERSION,
-                "os": env::consts::OS,
-                "arch": env::consts::ARCH,
-                "home": sys::home(),
-                "separator": sys::PATH_SEPARATOR,
-                "tmpdir": self.tmpdir,
-                "cwd": sys::cwd(),
-                "driveCwds": sys::drive_cwds(),
-                "pid": std::process::id(),
-                "features": match self.forwards {
+            "hello" => plain(Ok(hello(
+                &self.tmpdir,
+                &match self.forwards {
                     Some(_) => [FEATURES, &["forwards"]].concat(),
                     None => FEATURES.to_vec(),
                 },
-            }))),
+            ))),
             "lstat" => plain(fs::lstat(field(json, "path")?)),
             "realpath" => plain(fs::realpath(field(json, "path")?)),
+            "write" if flag(json, "stage") => {
+                let path = field(json, "path")?;
+                let parents = json["parents"].as_bool().unwrap_or(true);
+                let staged = StagedWrite::new(path, parents, number(json, "size")?, &payload)?;
+                plain(Ok(
+                    json!({ "handle": self.insert(Handle::Staged(Arc::new(staged)))? }),
+                ))
+            }
             "write" => {
                 let path = field(json, "path")?;
                 let parents = json["parents"].as_bool().unwrap_or(true);
@@ -188,6 +232,30 @@ impl Server {
                     Failure::io(&error, "write", &handle.path)
                 })?;
                 plain(Ok(json!({})))
+            }
+            "stageChunk" => {
+                let staged = self.staged(json)?;
+                plain(
+                    staged
+                        .put(number(json, "offset")?, &payload)
+                        .map(|()| json!({})),
+                )
+            }
+            "commit" => {
+                // Taken out under one lock, so a second commit cannot write again; a failed commit leaves nothing to
+                // retry, as a failed `write` would.
+                let id = number(json, "handle")?;
+                let mut handles = self.handles.lock().unwrap();
+                let staged = match handles.remove(&id) {
+                    Some(Handle::Staged(staged)) => staged,
+                    Some(other) => {
+                        handles.insert(id, other);
+                        return Err(Failure::new("EBADF", "not a staged write handle"));
+                    }
+                    None => return Err(Failure::new("EBADF", "unknown handle")),
+                };
+                drop(handles);
+                plain(staged.commit().map(|()| json!({})))
             }
             "truncate" => plain(fs::truncate(field(json, "path")?, number(json, "size")?)),
             "fsync" => plain(fs::fsync(field(json, "path")?)),
@@ -254,6 +322,20 @@ impl Server {
             }
             "readdir" => plain(self.read_dir(json)),
             "listFiles" => list::run(json, &|| control.aborted.load(Ordering::SeqCst)),
+            "searchOpen" => {
+                let search = search::open(json)?;
+                plain(Ok(
+                    json!({ "handle": self.insert(Handle::Search(Arc::new(search)))? }),
+                ))
+            }
+            "searchQuery" => {
+                // Cloned out of the map, so a slow query holds up no other request on handles.
+                let search = match self.handles.lock().unwrap().get(&number(json, "handle")?) {
+                    Some(Handle::Search(search)) => search.clone(),
+                    _ => return Err(Failure::new("EBADF", "not a search handle")),
+                };
+                plain(search.query(json))
+            }
             "close" => {
                 self.handles
                     .lock()
@@ -270,6 +352,13 @@ impl Server {
                 &self.groups,
             )),
             "watch" => plain(watch::run(id, json, &self.output, control)),
+            "pty" if !json["keep"].is_null() => plain(kept::start(
+                id,
+                json,
+                &self.output,
+                control,
+                &self.terminals,
+            )),
             "pty" => plain(pty::run(
                 id,
                 pty::PtyRequest::from_json(json)?,
@@ -278,6 +367,15 @@ impl Server {
                 &self.groups,
                 &self.terminals,
             )),
+            "ptyAttach" => plain(kept::attach(
+                id,
+                json,
+                &self.output,
+                control,
+                &self.terminals,
+            )),
+            "ptyList" => plain(kept::list(json)),
+            "ptyClose" => plain(kept::close(json)),
             "process" => plain(process::run(
                 id,
                 process::ProcessRequest::from_json(json)?,
@@ -340,28 +438,6 @@ fn scan_lines(file: &File, path: &str, json: &Value, control: &Control) -> Resul
     }
 }
 
-fn kill_all(groups: &exec::Groups) {
-    for pid in groups.lock().unwrap().keys() {
-        exec::kill_group(*pid);
-    }
-}
-
-/// Stdin that records when bytes last arrived, so a large frame arriving slowly counts as a live client.
-struct Seen<R> {
-    inner: R,
-    last_seen: Arc<AtomicU64>,
-}
-
-impl<R: Read> Read for Seen<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let read = self.inner.read(buffer)?;
-        if read > 0 {
-            self.last_seen.store(now_ms(), Ordering::Relaxed);
-        }
-        Ok(read)
-    }
-}
-
 fn start_workers() -> Sender<Job> {
     let (jobs, queue) = mpsc::channel::<Job>();
     let queue = Arc::new(Mutex::new(queue));
@@ -383,7 +459,7 @@ fn start_workers() -> Sender<Job> {
 fn respond(server: &Server, id: u32, request: Frame, control: Arc<Control>) {
     let is_exec = matches!(
         request.json["op"].as_str(),
-        Some("exec" | "pty" | "process")
+        Some("exec" | "pty" | "ptyAttach" | "process")
     );
     let reply = match server.dispatch(id, &request.json, request.payload, &control) {
         Ok((json, payload)) => Frame::with_payload(RESULT, id, json, payload),
@@ -425,7 +501,7 @@ fn run_in_order(jobs: &Sender<Job>, handle: Arc<FileHandle>, job: Job) {
     }));
 }
 
-fn serve_frames(server: &Arc<Server>, input: &mut impl Read) -> io::Result<()> {
+fn serve_frames(server: &Arc<Server>, input: &mut dyn Read) -> io::Result<()> {
     let jobs = start_workers();
     while let Some(request) = frame::read_frame(input)? {
         match request.kind {
@@ -441,24 +517,34 @@ fn serve_frames(server: &Arc<Server>, input: &mut impl Read) -> io::Result<()> {
                     )
                 ) =>
             {
-                // Answered here, in arrival order: through the worker pool, two writes could swap.
+                // Answered here, in arrival order: through the worker pool, two writes could swap. `None`: a kept
+                // terminal's holder answers on its own.
                 let reply = match request.json["op"].as_str() {
-                    Some("ptyWrite") => {
-                        pty::write(&server.terminals, &request.json, request.payload)
-                    }
-                    Some("ptyResize") => pty::resize(&server.terminals, &request.json),
-                    Some("processWrite") => {
-                        process::write(&server.processes, &request.json, request.payload)
-                    }
+                    Some("ptyWrite") => Some(pty::write(
+                        &server.terminals,
+                        &request.json,
+                        request.payload,
+                    )),
+                    Some("ptyResize") => Some(pty::resize(&server.terminals, &request.json)),
+                    Some("processWrite") => Some(process::write(
+                        &server.processes,
+                        &request.json,
+                        request.payload,
+                    )),
                     Some("processCloseStdin") => {
-                        process::close_stdin(&server.processes, &request.json)
+                        Some(process::close_stdin(&server.processes, &request.json))
                     }
-                    _ => pty::foreground(&server.terminals, &request.json),
+                    _ => pty::foreground(&server.terminals, &request.json, request.id).transpose(),
                 };
-                server.output.control(match reply {
-                    Ok(json) => Frame::new(RESULT, request.id, json),
-                    Err(failure) => Frame::new(ERROR, request.id, failure.to_json()),
-                });
+                match reply {
+                    Some(Ok(json)) => server.output.control(Frame::new(RESULT, request.id, json)),
+                    Some(Err(failure)) => {
+                        server
+                            .output
+                            .control(Frame::new(ERROR, request.id, failure.to_json()))
+                    }
+                    None => {}
+                }
             }
             REQUEST => {
                 let id = request.id;
@@ -468,7 +554,7 @@ fn serve_frames(server: &Arc<Server>, input: &mut impl Read) -> io::Result<()> {
                 // Commands and watchers last; they get their own threads (watchers recurse through trees).
                 if matches!(
                     request.json["op"].as_str(),
-                    Some("exec" | "watch" | "pty" | "process")
+                    Some("exec" | "watch" | "pty" | "ptyAttach" | "process")
                 ) {
                     let worker = server.clone();
                     let spawned = thread::Builder::new()
@@ -514,32 +600,25 @@ fn serve(token: &str) -> io::Result<()> {
         // A client that stops the daemon (Node's `child.kill()`), or a hangup, leaves nothing running either.
         let groups = groups.clone();
         sys::on_exit_signal(move |signal| {
-            kill_all(&groups);
+            exec::kill_all(&groups);
             std::process::exit(128 + signal);
         });
-    }
-    {
-        let mut stdout = io::stdout().lock();
-        writeln!(stdout, "PI-ENV {token}")?;
-        stdout.flush()?;
     }
     let silent = {
         let groups = groups.clone();
         // A client that went silent (a phone that lost its network) leaves nothing running.
         move || {
-            kill_all(&groups);
+            exec::kill_all(&groups);
             std::process::exit(0);
         }
     };
-    run_session(
-        io::stdin().lock(),
-        || BufWriter::with_capacity(1 << 20, io::stdout().lock()),
-        Session {
-            groups,
-            forwards: None,
-        },
-        silent,
-    )
+    let session = Session {
+        groups,
+        forwards: None,
+    };
+    link::stdio(token, silent, |output, input| {
+        serve_session(output, input, session)
+    })
 }
 
 /// What a session of `run_session` shares with its caller: the commands it started, and the agent's forwards.
@@ -556,11 +635,13 @@ fn run_session<W: Write>(
     session: Session,
     silent: impl FnOnce() + Send + 'static,
 ) -> io::Result<()> {
-    let output = Arc::new(Output::default());
-    let writer = {
-        let output = output.clone();
-        thread::spawn(move || output.run(&mut writer()))
-    };
+    link::run(input, writer, silent, |output, input| {
+        serve_session(output, input, session)
+    })
+}
+
+/// Answer the frames of one session's link until input ends; then kill everything the session started.
+fn serve_session(output: &Arc<Output>, input: &mut dyn Read, session: Session) -> io::Result<()> {
     let server = Arc::new(Server {
         output: output.clone(),
         forwards: session.forwards,
@@ -572,70 +653,52 @@ fn run_session<W: Write>(
         terminals: Arc::new(Mutex::new(HashMap::new())),
         processes: Arc::new(Mutex::new(HashMap::new())),
     });
-    let last_seen = Arc::new(AtomicU64::new(now_ms()));
-    let ended = Arc::new(AtomicBool::new(false));
-    {
-        let output = output.clone();
-        let last_seen = last_seen.clone();
-        let ended = ended.clone();
-        thread::spawn(move || {
-            loop {
-                thread::sleep(PING_INTERVAL);
-                if ended.load(Ordering::SeqCst) {
-                    return;
-                }
-                output.control(Frame::new(PING, 0, json!({})));
-                if now_ms().saturating_sub(last_seen.load(Ordering::Relaxed)) > SILENCE_LIMIT_MS {
-                    silent();
-                    return;
-                }
-            }
-        });
+    let result = serve_frames(&server, input);
+    // However input ended, the client is gone: stop everything it started. Cancelling every request also ends the
+    // attachments to kept terminals, which only detach, in a process that lives on (`pi-env agent`).
+    exec::kill_all(&server.groups);
+    for control in server.controls.lock().unwrap().values() {
+        control.cancel(false);
     }
-    let mut input = BufReader::with_capacity(
-        1 << 20,
-        Seen {
-            inner: input,
-            last_seen,
-        },
-    );
-    let result = serve_frames(&server, &mut input);
-    ended.store(true, Ordering::SeqCst);
-    // However input ended, the client is gone: stop everything it started.
-    kill_all(&server.groups);
-    output.close();
-    let _ = writer.join();
     result
 }
 
 fn main() {
     let args: Vec<String> = env::args().collect();
     match args.get(1).map(String::as_str) {
-        Some("serve") => {
+        Some(mode @ ("serve" | "http")) => {
             let token = args
                 .iter()
                 .position(|arg| arg == "--token")
                 .and_then(|index| args.get(index + 1));
             let Some(token) = token else {
-                eprintln!("usage: pi-env serve --token <hex>");
+                eprintln!("usage: pi-env {mode} --token <hex>");
                 std::process::exit(2);
             };
-            if let Err(error) = serve(token) {
+            let served = match mode {
+                "serve" => serve(token),
+                _ => http::serve(token),
+            };
+            if let Err(error) = served {
                 eprintln!("pi-env: {error}");
                 std::process::exit(1);
             }
-            // Request threads may still be blocked (a FIFO open); nothing is left to answer them.
+            // Request threads may still be blocked (a FIFO open, a connect); nothing is left to answer them.
             std::process::exit(0);
         }
         Some("--version") => println!("pi-env {VERSION}"),
-        Some(command @ ("agent" | "install" | "enroll" | "status" | "uninstall")) => {
+        Some("hold") => std::process::exit(kept::hold(&args[2..])),
+        Some(command @ ("agent" | "install" | "enroll" | "status" | "uninstall" | "paths")) => {
             std::process::exit(agent::main(command, &args[2..]));
         }
         _ => {
             eprintln!("usage: pi-env serve --token <hex>");
+            eprintln!("       pi-env http --token <hex> (docs/http.md)");
             eprintln!(
-                "       pi-env agent|install|enroll|status|uninstall [options] (docs/agent.md)"
+                "       pi-env agent|install|enroll|status|uninstall|paths [options] (docs/agent.md)"
             );
+            // The agent's options too: installers detect what this pi-env supports from them.
+            eprintln!("{}", agent::USAGE);
             std::process::exit(2);
         }
     }

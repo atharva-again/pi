@@ -231,6 +231,7 @@ describe("AgentSession bash and persistence characterization", () => {
 			"message",
 			"message",
 			"message",
+			"work_duration",
 		]);
 		expect(harness.session.messages.map((message) => message.role)).toEqual([
 			"custom",

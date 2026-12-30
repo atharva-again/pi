@@ -1,6 +1,6 @@
 // / <reference lib="dom" /> `startPage` (slice 11 §2, decisions "Slice 11, P4" to "P6"): a page's client host, in the
 // app's web entry (the base bundle). It takes the plugin scripts the page's combined file registered, loads them with
-// the app's core facets and the kit's themes and translations, follows the theme and the language, keeps its link to
+// the app's core facets and Chord's themes and translations, follows the theme and the language, keeps its link to
 // the server (the connection loop), follows `WebScripts` to apply new plugin scripts in place, reloads the page when
 // the server's base bundle changed, records its telemetry when asked (sent to the server's `PageTelemetry`), and hands
 // the host to the app's render.
@@ -22,7 +22,7 @@ import {
 import { sendPageTelemetry, TelemetryRecorder, type TelemetrySender } from "../telemetry-ingest/index.ts";
 import { pageEnvironment } from "./environment.ts";
 import { followLanguage } from "./language.ts";
-import { type PageBootstrap, PageScripts } from "./scripts.ts";
+import { type PageBootstrap, PageScripts, takeQueued } from "./scripts.ts";
 import { PageStyles } from "./styles.ts";
 import { followThemes } from "./themes.ts";
 
@@ -50,14 +50,15 @@ export type PageOptions<P extends Principal> = {
 	/** Plugins left out or kept old, a failed update, the host's errors, messages' reports: the console by default. */
 	readonly onError?: (error: ClientError) => void;
 	/**
-	 * Whether the kit's themes run (`Themes` served, the active theme written on `:root`): yes by default; `false` for an
+	 * Whether Chord's themes run (`Themes` served, the active theme written on `:root`): yes by default; `false` for an
 	 * app styling its pages itself (its own variables are not overwritten).
 	 */
 	readonly themes?: boolean;
 	/**
 	 * Whether the page follows the server's scripts (new plugin scripts applied in place, another base reloading the
-	 * page): yes by default; `false` for a static page built offline (one script: `pageBootstrap`, the combined
-	 * plugins, the base bundle) and served elsewhere, whose server publishes scripts it cannot load.
+	 * page): yes by default; `false` for a static page built offline (one module script: `pageBootstrap`, the
+	 * combined plugins, the base bundle; its chunks beside it) and served elsewhere, whose server publishes scripts it
+	 * cannot load.
 	 */
 	readonly follow?: boolean;
 };
@@ -70,7 +71,7 @@ export async function startPage<P extends Principal>(options: PageOptions<P>): P
 	// Written by the page's inline bootstrap (the server's `PageAssets.bootstrap`).
 	const bootstrap = (globalThis as { readonly chordPage?: PageBootstrap }).chordPage;
 	if (bootstrap === undefined) throw new Error("startPage: the page has no Chord bootstrap (PageAssets.bootstrap)");
-	const scripts = new PageScripts(bootstrap);
+	const scripts = new PageScripts();
 	// From here on `PageStyles` follows the stylesheets' loads itself.
 	document.removeEventListener("load", bootstrap.watching, true);
 	document.removeEventListener("error", bootstrap.watching, true);
@@ -91,8 +92,8 @@ export async function startPage<P extends Principal>(options: PageOptions<P>): P
 			: undefined;
 	const client = await startClient<P>({
 		scripts: WebScripts,
-		base: scripts.base,
-		initial: scripts.initial,
+		base: bootstrap.base,
+		initial: takeQueued(bootstrap),
 		modules: options.modules,
 		core,
 		open: (events) => {

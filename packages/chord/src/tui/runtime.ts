@@ -1,6 +1,6 @@
 // `startTerminalRuntime` (slice 11 §4, decisions "Slice 11, P8" and "P9"): the terminal client inside the sandbox, in
 // the app's terminal entry (the base bundle the launcher downloaded). A client host like a page's: the plugin scripts
-// the launcher brought, loaded with the app's core facets and the kit's themes and translations; the language followed
+// the launcher brought, loaded with the app's core facets and Chord's themes and translations; the language followed
 // from the user's pick and the system's locales the launcher read (scopes' messages redraw on a change); the link to
 // the server relayed by the launcher, kept by the same connection loop; `TuiScripts` followed to apply new plugin
 // scripts in place; a new base bundle hands over to the launcher, which starts the new one. The app gets the host, the
@@ -154,7 +154,7 @@ const TERMINAL_ENVIRONMENT = {
 /** Runs registered scripts' text in the sandbox and collects what registered (`chordFacet`). */
 class SandboxScripts {
 	readonly #channel: SandboxChannel;
-	/** The scripts the text being run registers. */
+	/** The scripts the text being run registers (none between runs: a run's are its caller's). */
 	#collected: RegisteredScript[] = [];
 
 	constructor(channel: SandboxChannel) {
@@ -164,10 +164,16 @@ class SandboxScripts {
 		};
 	}
 
-	/** Runs `text` (one or more registered scripts): what it registered. */
+	/**
+	 * Runs `text` (one or more registered scripts): what it registered, kept by nothing here (a replaced plugin's script
+	 * goes with its generation).
+	 */
 	run(text: string): RegisteredScript[] {
-		this.#collected = [];
-		this.#channel.evaluate(text, "chord-plugins.js");
-		return this.#collected;
+		try {
+			this.#channel.evaluate(text, "chord-plugins.js");
+			return this.#collected;
+		} finally {
+			this.#collected = [];
+		}
 	}
 }

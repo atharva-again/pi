@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { Agent, type AgentMessage, setDefaultStreamFn, type ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { DocumentContent, ImageContent, ModelsSimpleStreamOptions, TextContent } from "@earendil-works/pi-ai";
 import { clampThinkingLevel, type Message, type Model, streamSimple } from "@earendil-works/pi-ai/compat";
 import { getAgentDir } from "../config.ts";
 import { resolvePath } from "../utils/paths.ts";
@@ -10,6 +10,7 @@ import { CacheWarmer } from "./cache-warmer.ts";
 import { getClientIdentity } from "./client-identity.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
 import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
+import { createToolNameMatcher } from "./mcp-servers.ts";
 import { convertToLlm } from "./messages.ts";
 import { findInitialModel } from "./model-resolver.ts";
 import { ModelRuntime } from "./model-runtime.ts";
@@ -24,7 +25,6 @@ import {
 	SettingsManager,
 } from "./settings-manager.ts";
 import { time } from "./timings.ts";
-import { createToolNameMatcher } from "./tool-name-matcher.ts";
 import {
 	createBashTool,
 	createCodingTools,
@@ -39,6 +39,29 @@ import {
 	withFileMutationQueue,
 } from "./tools/index.ts";
 import { getBranchSelection } from "./virtual-models.ts";
+
+function replaceBlockedImages(content: (ImageContent | TextContent)[]): TextContent[];
+function replaceBlockedImages(
+	content: (ImageContent | TextContent | DocumentContent)[],
+): (TextContent | DocumentContent)[];
+function replaceBlockedImages(
+	content: (ImageContent | TextContent | DocumentContent)[],
+): (TextContent | DocumentContent)[] {
+	const filteredContent: (TextContent | DocumentContent)[] = [];
+	let previousWasPlaceholder = false;
+	for (const block of content) {
+		if (block.type === "image") {
+			if (!previousWasPlaceholder) {
+				filteredContent.push({ type: "text", text: "Image reading is disabled." });
+			}
+			previousWasPlaceholder = true;
+			continue;
+		}
+		filteredContent.push(block);
+		previousWasPlaceholder = block.type === "text" && block.text === "Image reading is disabled.";
+	}
+	return filteredContent;
+}
 
 // Preserve the pre-0.81 fallback for extensions that construct Agent instances
 // or invoke low-level agent loops without supplying streamFn. Agent core remains
@@ -111,7 +134,7 @@ export interface CreateAgentSessionResult {
 	session: AgentSession;
 	/** Extensions result (for UI context setup in interactive mode) */
 	extensionsResult: LoadExtensionsResult;
-	/** Warning if session was restored with a different model than saved */
+	/** Model discovery or restoration warning, or login guidance if no model is available. */
 	modelFallbackMessage?: string;
 }
 
@@ -220,22 +243,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		modelRuntime.getModel(provider, modelId),
 	);
 
-	// If session has data, try to restore model from it
-	if (!model && hasExistingSession && sessionModel) {
-		const restoredModel = modelRuntime.getModel(sessionModel.provider, sessionModel.modelId);
-		if (restoredModel && modelRuntime.hasConfiguredAuth(restoredModel.provider)) {
-			model = restoredModel;
-		}
-		if (!model) {
-			modelFallbackMessage = `Could not restore model ${sessionModel.provider}/${sessionModel.modelId}`;
-		}
-	}
-
-	// If still no model, use findInitialModel (checks settings default, then provider defaults)
 	if (!model) {
 		const result = await findInitialModel({
 			scopedModels: [],
 			isContinuing: hasExistingSession,
+			sessionModel: hasExistingSession ? sessionModel : undefined,
 			defaultProvider: settingsManager.getDefaultProvider(),
 			defaultModelId: settingsManager.getDefaultModel(),
 			defaultThinkingLevel: settingsManager.getDefaultThinkingLevel(),
@@ -243,10 +255,11 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 			modelRuntime,
 		});
 		model = result.model;
+		modelFallbackMessage = result.fallbackMessage;
 		if (!model) {
-			modelFallbackMessage = formatNoModelsAvailableMessage();
+			modelFallbackMessage = [modelFallbackMessage, formatNoModelsAvailableMessage()].filter(Boolean).join(" ");
 		} else if (modelFallbackMessage) {
-			modelFallbackMessage += `. Using ${model.provider}/${model.id}`;
+			modelFallbackMessage += ` Using ${model.provider}/${model.id}`;
 		}
 	}
 
@@ -300,29 +313,15 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		if (!settingsManager.getBlockImages()) {
 			return converted;
 		}
-		// Filter images from all messages while preserving text and document blocks.
+		// Filter out ImageContent from all messages, replacing with text placeholder
 		return converted.map((msg) => {
 			if (msg.role === "user" && Array.isArray(msg.content)) {
 				if (!msg.content.some((block) => block.type === "image")) return msg;
-				return {
-					...msg,
-					content: msg.content.flatMap((block) =>
-						block.type === "image"
-							? [{ type: "text" as const, text: "(image omitted: image input disabled)" }]
-							: [block],
-					),
-				};
+				return { ...msg, content: replaceBlockedImages(msg.content) };
 			}
-			if (msg.role === "toolResult") {
+			if (msg.role === "toolResult" && Array.isArray(msg.content)) {
 				if (!msg.content.some((block) => block.type === "image")) return msg;
-				return {
-					...msg,
-					content: msg.content.flatMap((block) =>
-						block.type === "image"
-							? [{ type: "text" as const, text: "(image omitted: image input disabled)" }]
-							: [block],
-					),
-				};
+				return { ...msg, content: replaceBlockedImages(msg.content) };
 			}
 			return msg;
 		});

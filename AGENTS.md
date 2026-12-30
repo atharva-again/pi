@@ -14,11 +14,13 @@ Sync upstream selectively. Do not re-add these fork removals without asking the 
 
 - `CONTRIBUTING.md` or upstream-only contribution gates and policies, including LGTM/approval requirements or automatic closure of issues and pull requests.
 - The npm audit workflow/check; the user considers it unhelpful.
-- Built-in `/share` and `/bug`, including their upload, gist, report-archive, crash-report-hint, and related UI/helper code. Crash diagnostics remain local.
+- Built-in `/share` and `/bug`, including their upload, gist, report-archive, crash-report-hint, and related UI/helper code. Crash diagnostics remain local. The Telegram package's own `/share` command is fork-authored and stays.
 - Radius provider, OAuth, relay, and orchestrator integrations.
-- MCP and Codemode features: MCP client/server configuration and management (`mcp.json`, `/mcp`, `pi mcp`), Codemode sandbox/tool support, and MCP-only OAuth scopes. This includes upstream commit `8562bcf66a8eeefdf75ddd231ca9d7aa7d64f86e`; those features are not in this fork's current mainline.
+- The upstream desktop apps under `apps/` (`apps/roam*`, formerly `apps/p2` and `apps/p4*`), their workflows, and their steps in `scripts/check.mjs`. They depend on Radius throughout; the fork carries `packages/*` only.
 - Unused upstream prompt shortcuts `.pi/prompts/{cl,is,pr,sa,wr}.md` and helper extensions `.pi/extensions/import-repro.ts` and `.pi/extensions/prompt-url-widget.ts`.
 - Upstream publishing and release automation, version-sync/release-announcement scripts, and release-only workflows. Keep local build and package/distribution validation, including `npm run check:distribution`.
+
+MCP and Codemode (`packages/mcp`, `packages/codemode`, and the coding-agent `extensions/mcp` and `extensions/codemode`) are part of this fork and in daily use. Keep them in sync with upstream; only their Radius-specific pieces (for example the Radius MCP server offer after login) stay excluded.
 
 Some upstream commits combine excluded features with general runtime or architecture changes. Do not revert such commits wholesale: omit only the excluded features and review unrelated fixes and architecture changes independently. The user intends to evaluate and potentially adopt the newer architecture once it is stable and trusted. Preserve the durable/Harness work, SQLite session backend, conditional cuts, and telemetry unless the user explicitly asks to change them.
 
@@ -26,7 +28,7 @@ Some upstream commits combine excluded features with general runtime or architec
 
 - Preserve fork-only behavior during upstream sync unless the user explicitly asks to remove it. Determine where behavior originated from history or upstream comparison; presence in this fork alone does not make it fork-specific. Upstream-only behavior may be removed when upstream removes it. For ambiguous cases, ask before removing it.
 - Preserve the repository-root `README.md` as fork-maintained content. During upstream syncs, do not replace or rewrite it with upstream's README; only update its `Fork based on upstream Pi v...` marker to the synchronized upstream version unless the user explicitly asks for other README changes.
-- The current known fork-only inventory includes session pinning and its keybindings, `/refresh` (including Telegram registration and docs), the Codex/OpenCode resume extensions, the Codex status extension, `work_duration` session entries and their interactive, tree, and HTML rendering, and the `thermo-nuclear-code-quality-review/` package and review extension. This list is a minimum, not an exhaustive list. Do not delete the review package merely because it is absent upstream.
+- The current known fork-only inventory includes session pinning and its keybindings, `/refresh` (including Telegram registration and docs), the Codex/OpenCode resume extensions, the Codex status extension, `work_duration` session entries (recorded in `agent-session.ts`) and their interactive, tree, and HTML rendering, Mermaid diagrams rendered as terminal images (`components/mermaid.ts`, the `renderCodeBlock` Markdown hook in `packages/tui`, and the `pele` and `@resvg/resvg-js` dependencies), PDF document attachments through prompt, steer, follow-up, and RPC (including `toRpcEvent` omitting document bytes), and the `thermo-nuclear-code-quality-review/` package and review extension. This list is a minimum, not an exhaustive list. Do not delete the review package merely because it is absent upstream.
 - For example, the Daxnuts easter egg is not fork-only and need not be preserved when upstream removes it.
 - Do not add upstream-only release notes to a sync branch. If upstream release notes are retained for history, label them as upstream and make fork-specific feature exclusions clear.
 - Before declaring an upstream-sync review complete, compare the final worktree with `HEAD` and inspect staged and unstaged changes separately. Flag stale staged content, including conflict markers or staged additions of files removed from the final worktree. Do not commit or restage automatically.
@@ -56,7 +58,7 @@ Some upstream commits combine excluded features with general runtime or architec
 - Always ask before removing functionality or code that appears intentional.
 - Do not preserve backward compatibility unless the user asks for it.
 - Never hardcode key checks (e.g. `matchesKey(keyData, "ctrl+x")`). Add defaults to `DEFAULT_EDITOR_KEYBINDINGS` or `DEFAULT_APP_KEYBINDINGS` so they stay configurable.
-- Never modify `packages/ai/src/models.generated.ts` directly; update `packages/ai/scripts/generate-models.ts` instead, then regenerate. Including the resulting `models.generated.ts` diff is always OK, even if regeneration includes unrelated upstream model metadata changes.
+- Never modify `packages/ai/src/models.generated.ts` directly; update the catalog definitions in `packages/ai/catalog/` instead (see its README), then regenerate. Including the resulting `models.generated.ts` diff is always OK, even if regeneration includes unrelated upstream model metadata changes.
 
 ## Commands
 

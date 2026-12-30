@@ -14,6 +14,7 @@ import { createHost, defineFacet } from "../../../src/host/index.ts";
 import type { ChordHost } from "../../../src/host/internal.ts";
 import {
 	buildFacet,
+	buildFailure,
 	createPluginRuntime,
 	discoverPlugins,
 	PluginError,
@@ -60,12 +61,14 @@ describe("loading and reloading with complete sets", () => {
 		await plugin(root, "throws", "", 'throw new Error("at import");');
 		const runtime = createPluginRuntime();
 		const host = createHost({ onError: () => {} });
-		const report = await runtime.load(
-			host,
-			{ kind: "worker", core: [], scripts: await shipped(root), modules: HOST_PACKAGES },
-			context,
-		);
+		const scripts = await shipped(root);
+		const report = await runtime.load(host, { kind: "worker", core: [], scripts, modules: HOST_PACKAGES }, context);
 		expect(report.failed.map(({ plugin }) => plugin).sort()).toEqual(["broken", "throws"]);
+		// A failed build is reported with `buildFailure`'s message, which an app that never loads it shows too.
+		const broken = scripts.find(({ plugin }) => plugin.name === "broken")!.built;
+		expect(broken.kind === "failed" && buildFailure(broken).message).toBe(
+			(report.failed.find(({ plugin }) => plugin === "broken")?.error as Error).message,
+		);
 		expect(await label(host, "a")).toBe("a1");
 		await host.close(context);
 	});
@@ -279,6 +282,23 @@ describe("required roots at load (slice 12 §1)", () => {
 		expect(failure.failed.map(({ plugin }) => plugin).sort()).toEqual(["broken", "flaky"]);
 		// The load settled: the required root's other plugin is loaded.
 		expect(await label(host, "core")).toBe("core");
+		await host.close(context);
+	});
+
+	it("names a required plugin that threw a value no string conversion reads", async () => {
+		const app = await tempRoot();
+		await plugin(app, "odd", "", "throw Object.create(null);");
+		const { plugins } = await discoverPlugins([{ path: app, required: true }], { kinds: ["worker"] }, context);
+		const options = { hostPackages: Object.keys(HOST_PACKAGES), platform: "node", plugins } as const;
+		const scripts = await Promise.all(
+			plugins.map(async (each) => ({ plugin: each, built: await buildFacet(each, "worker", options, context) })),
+		);
+		const host = createHost({ onError: () => {} });
+		const error = await rejection(
+			createPluginRuntime().load(host, { kind: "worker", core: [], scripts, modules: HOST_PACKAGES }, context),
+		);
+		expect(error).toBeInstanceOf(PluginError);
+		expect((error as PluginError).message).toBe('required plugin failed at load: "odd": [an unprintable object]');
 		await host.close(context);
 	});
 

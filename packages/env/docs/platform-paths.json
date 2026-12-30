@@ -1,0 +1,209 @@
+{
+	"about": "Where Pi's tools keep their files, per platform (paths.md in this folder). Pi Roam's tests (apps/roam/test/files.test.ts) and pi-env's check their code against these cases.",
+	"cases": [
+		{
+			"name": "macOS: Apple's folders, no variable read",
+			"platform": "darwin",
+			"home": "/Users/ada",
+			"env": {
+				"XDG_CONFIG_HOME": "/elsewhere/config",
+				"XDG_DATA_HOME": "/elsewhere/share",
+				"XDG_STATE_HOME": "/elsewhere/state",
+				"XDG_CACHE_HOME": "/elsewhere/cache"
+			},
+			"pi": "work",
+			"expect": {
+				"pis": "/Users/ada/Library/Application Support/Pi/pis",
+				"pi": {
+					"config": "/Users/ada/.config/pi/server/work",
+					"plugins": ["/Users/ada/.config/pi/server/work/plugins", "/Users/ada/.config/pi/plugins"],
+					"data": "/Users/ada/Library/Application Support/Pi/pis/work",
+					"state": "/Users/ada/Library/Logs/Pi/pis/work",
+					"cache": "/Users/ada/Library/Caches/Pi/pis/work"
+				},
+				"env": {
+					"data": "/Users/ada/Library/Application Support/Pi/env",
+					"state": "/Users/ada/Library/Logs/Pi/env"
+				},
+				"tools": "/Users/ada/Library/Application Support/Pi/tools",
+				"uploads": "/Users/ada/Library/Application Support/Pi/uploads"
+			}
+		},
+		{
+			"name": "Linux: the XDG defaults",
+			"platform": "linux",
+			"home": "/home/ada",
+			"env": {},
+			"pi": "default",
+			"expect": {
+				"pis": "/home/ada/.local/share/pi/pis",
+				"pi": {
+					"config": "/home/ada/.config/pi/server/default",
+					"plugins": ["/home/ada/.config/pi/server/default/plugins", "/home/ada/.config/pi/plugins"],
+					"data": "/home/ada/.local/share/pi/pis/default",
+					"state": "/home/ada/.local/state/pi/pis/default",
+					"cache": "/home/ada/.cache/pi/pis/default"
+				},
+				"env": {
+					"data": "/home/ada/.local/share/pi/env",
+					"state": "/home/ada/.local/state/pi/env"
+				},
+				"tools": "/home/ada/.local/share/pi/tools",
+				"uploads": "/home/ada/.local/share/pi/uploads"
+			}
+		},
+		{
+			"name": "Linux: absolute XDG variables move a Pi's kinds; pi-env follows none",
+			"platform": "linux",
+			"home": "/home/ada",
+			"env": {
+				"XDG_CONFIG_HOME": "/srv/ada/config",
+				"XDG_DATA_HOME": "/srv/ada/share",
+				"XDG_STATE_HOME": "/srv/ada/state",
+				"XDG_CACHE_HOME": "/srv/ada/cache"
+			},
+			"pi": "work",
+			"expect": {
+				"pis": "/srv/ada/share/pi/pis",
+				"pi": {
+					"config": "/srv/ada/config/pi/server/work",
+					"plugins": ["/srv/ada/config/pi/server/work/plugins", "/srv/ada/config/pi/plugins"],
+					"data": "/srv/ada/share/pi/pis/work",
+					"state": "/srv/ada/state/pi/pis/work",
+					"cache": "/srv/ada/cache/pi/pis/work"
+				},
+				"env": {
+					"data": "/home/ada/.local/share/pi/env",
+					"state": "/home/ada/.local/state/pi/env"
+				},
+				"tools": "/home/ada/.local/share/pi/tools",
+				"uploads": "/home/ada/.local/share/pi/uploads"
+			}
+		},
+		{
+			"name": "Linux: relative and empty XDG variables are ignored",
+			"platform": "linux",
+			"home": "/home/ada",
+			"env": {
+				"XDG_CONFIG_HOME": "config",
+				"XDG_DATA_HOME": "",
+				"XDG_STATE_HOME": "./state",
+				"XDG_CACHE_HOME": "~/cache"
+			},
+			"pi": "default",
+			"expect": {
+				"pis": "/home/ada/.local/share/pi/pis",
+				"pi": {
+					"config": "/home/ada/.config/pi/server/default",
+					"plugins": ["/home/ada/.config/pi/server/default/plugins", "/home/ada/.config/pi/plugins"],
+					"data": "/home/ada/.local/share/pi/pis/default",
+					"state": "/home/ada/.local/state/pi/pis/default",
+					"cache": "/home/ada/.cache/pi/pis/default"
+				},
+				"env": {
+					"data": "/home/ada/.local/share/pi/env",
+					"state": "/home/ada/.local/state/pi/env"
+				},
+				"tools": "/home/ada/.local/share/pi/tools",
+				"uploads": "/home/ada/.local/share/pi/uploads"
+			}
+		},
+		{
+			"name": "Android: as Linux",
+			"platform": "android",
+			"home": "/data/data/com.termux/files/home",
+			"env": { "XDG_DATA_HOME": "/data/data/com.termux/files/usr/share" },
+			"pi": "default",
+			"expect": {
+				"pis": "/data/data/com.termux/files/usr/share/pi/pis",
+				"pi": {
+					"config": "/data/data/com.termux/files/home/.config/pi/server/default",
+					"plugins": ["/data/data/com.termux/files/home/.config/pi/server/default/plugins", "/data/data/com.termux/files/home/.config/pi/plugins"],
+					"data": "/data/data/com.termux/files/usr/share/pi/pis/default",
+					"state": "/data/data/com.termux/files/home/.local/state/pi/pis/default",
+					"cache": "/data/data/com.termux/files/home/.cache/pi/pis/default"
+				},
+				"env": {
+					"data": "/data/data/com.termux/files/home/.local/share/pi/env",
+					"state": "/data/data/com.termux/files/home/.local/state/pi/env"
+				},
+				"tools": "/data/data/com.termux/files/home/.local/share/pi/tools",
+				"uploads": "/data/data/com.termux/files/home/.local/share/pi/uploads"
+			}
+		},
+		{
+			"name": "Windows: LOCALAPPDATA holds data, state and cache; the config is in the home",
+			"platform": "win32",
+			"home": "C:\\Users\\ada",
+			"env": {
+				"APPDATA": "D:\\Profiles\\ada\\Roaming",
+				"LOCALAPPDATA": "D:\\Profiles\\ada\\Local",
+				"XDG_DATA_HOME": "C:\\elsewhere"
+			},
+			"pi": "work",
+			"expect": {
+				"pis": "D:\\Profiles\\ada\\Local\\Pi\\pis",
+				"pi": {
+					"config": "C:\\Users\\ada\\.config\\pi\\server\\work",
+					"plugins": ["C:\\Users\\ada\\.config\\pi\\server\\work\\plugins", "C:\\Users\\ada\\.config\\pi\\plugins"],
+					"data": "D:\\Profiles\\ada\\Local\\Pi\\pis\\work",
+					"state": "D:\\Profiles\\ada\\Local\\Pi\\logs\\pis\\work",
+					"cache": "D:\\Profiles\\ada\\Local\\Pi\\cache\\pis\\work"
+				},
+				"env": {
+					"data": "D:\\Profiles\\ada\\Local\\Pi\\env",
+					"state": "D:\\Profiles\\ada\\Local\\Pi\\logs\\env"
+				},
+				"tools": "D:\\Profiles\\ada\\Local\\Pi\\tools",
+				"uploads": "D:\\Profiles\\ada\\Local\\Pi\\uploads"
+			}
+		},
+		{
+			"name": "Windows: without the variables, their defaults under the home",
+			"platform": "win32",
+			"home": "C:\\Users\\ada",
+			"env": { "LOCALAPPDATA": "Local" },
+			"pi": "default",
+			"expect": {
+				"pis": "C:\\Users\\ada\\AppData\\Local\\Pi\\pis",
+				"pi": {
+					"config": "C:\\Users\\ada\\.config\\pi\\server\\default",
+					"plugins": ["C:\\Users\\ada\\.config\\pi\\server\\default\\plugins", "C:\\Users\\ada\\.config\\pi\\plugins"],
+					"data": "C:\\Users\\ada\\AppData\\Local\\Pi\\pis\\default",
+					"state": "C:\\Users\\ada\\AppData\\Local\\Pi\\logs\\pis\\default",
+					"cache": "C:\\Users\\ada\\AppData\\Local\\Pi\\cache\\pis\\default"
+				},
+				"env": {
+					"data": "C:\\Users\\ada\\AppData\\Local\\Pi\\env",
+					"state": "C:\\Users\\ada\\AppData\\Local\\Pi\\logs\\env"
+				},
+				"tools": "C:\\Users\\ada\\AppData\\Local\\Pi\\tools",
+				"uploads": "C:\\Users\\ada\\AppData\\Local\\Pi\\uploads"
+			}
+		}
+	],
+	"socketLinks": [
+		{
+			"name": "macOS: in the per-user temporary folder",
+			"platform": "darwin",
+			"env": {},
+			"userTemp": "/var/folders/ab/cdefghijklmnopqrstuvwxyz0000gn/T/",
+			"data": "/Users/ada/Library/Application Support/Pi/pis/a-pi-with-a-long-name-for-tests",
+			"link": "/var/folders/ab/cdefghijklmnopqrstuvwxyz0000gn/T/pi/cf33e23e6abde5da"
+		},
+		{
+			"name": "Linux: in XDG_RUNTIME_DIR",
+			"platform": "linux",
+			"env": { "XDG_RUNTIME_DIR": "/run/user/1000" },
+			"data": "/home/ada/.local/share/pi/pis/work",
+			"link": "/run/user/1000/pi/70eff02f5d04ff8b"
+		},
+		{
+			"name": "Linux: none without XDG_RUNTIME_DIR",
+			"platform": "linux",
+			"env": {},
+			"data": "/home/ada/.local/share/pi/pis/work",
+			"link": null
+		}
+	]
+}

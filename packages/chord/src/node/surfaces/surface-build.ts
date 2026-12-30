@@ -1,5 +1,5 @@
 // A client surface's build (owner decision "A" on startup cost): its base bundle and its kind's first published set,
-// made off the server's start: the kit starts it right after the server listens, and every request for the page or a
+// made off the server's start: an app starts it once the server listens, and every request for the page or a
 // surface file waits for it (and starts it when nothing did). A base that does not build fails only what needs it:
 // those requests answer 503, the server runs on. Built from the real files at every start; a change of a file it read
 // asks for a restart (decision "A base change answers restart needed": the app records `inputs` with
@@ -13,6 +13,7 @@ import type { BaseInputs, Built, Plugins, RolloutStep } from "../plugins/index.t
 import type { BuildMemo } from "./build-memo.ts";
 import { type BaseBundle, type BasePlatform, type BaseResolution, buildBase, processConditions } from "./bundle.ts";
 import { PublishedScripts } from "./published.ts";
+import type { PagePosition } from "./script-positions.ts";
 import { served } from "./served.ts";
 
 /** How a surface's build ended: built (its base bundle's hash and inputs), or failed (esbuild's failure). */
@@ -72,17 +73,28 @@ export class SurfaceBuild {
 		return publicOutcome(await this.#ready());
 	}
 
-	/** The response for a file of the built surface (its base bundle's, a published set's), 503 when the build failed. */
-	async file(path: string): Promise<HttpResponse> {
+	/**
+	 * The response for a file of the built surface (its base bundle's, a published set's), encoded as `accepts` (the
+	 * request's `Accept-Encoding`) allows; 503 when the build failed.
+	 */
+	async file(path: string, accepts: string | null): Promise<HttpResponse> {
 		const outcome = await this.#ready();
 		if (outcome.kind === "failed") return { kind: "error", status: 503 };
-		return served(outcome.base.files.get(path) ?? outcome.published.file(path));
+		return served(outcome.base.files.get(path) ?? outcome.published.file(path), accepts);
 	}
 
 	/** The built parts for a request (the build started when nothing did), `undefined` when it failed. */
 	async parts(): Promise<{ readonly base: BaseBundle; readonly published: PublishedScripts } | undefined> {
 		const outcome = await this.#ready();
 		return outcome.kind === "built" ? outcome : undefined;
+	}
+
+	/**
+	 * Where a position a page's stack names in a published file is in its plugin's sources (`PublishedScripts`'
+	 * `pagePosition`); `undefined` until the build published its first set, and after a failed build.
+	 */
+	pagePosition(url: string, line: number, column: number, fn?: string): PagePosition | undefined {
+		return this.#outcome?.kind === "built" ? this.#outcome.published.pagePosition(url, line, column, fn) : undefined;
 	}
 
 	/** Follows what the scripts objects show (`self.follow`): building, then each set published. */

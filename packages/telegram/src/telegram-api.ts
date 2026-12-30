@@ -372,10 +372,12 @@ function normalizeThreadId(threadId: string | undefined): number | undefined {
 }
 
 function normalizeCommandScope(scope: BotCommandScope | undefined): BotCommandScope | undefined {
-	if (scope?.type !== "chat") {
-		return scope;
+	switch (scope?.type) {
+		case "chat":
+			return { type: "chat", chat_id: normalizeChatId(String(scope.chat_id)) };
+		default:
+			return scope;
 	}
-	return { type: "chat", chat_id: normalizeChatId(String(scope.chat_id)) };
 }
 
 export function validateWidgetData(value: string | undefined, name: string): void {

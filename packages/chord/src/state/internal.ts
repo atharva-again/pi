@@ -16,12 +16,13 @@ export {
 export {
 	Constant,
 	type Dependent,
-	handedOut,
+	FIRST_FAILURE,
 	NONE_START,
 	notReady,
 	openWhenValued,
 	Source,
 	type Subscriber,
+	startable,
 	valueless,
 	type WatchStart,
 } from "./watchable.ts";

@@ -126,9 +126,9 @@ describe("builtin providers", () => {
 			images: { maxPerRequest: 100 },
 		});
 		expect(getBuiltinModel("anthropic", "claude-opus-5").inputLimits?.images?.maxPerRequest).toBe(600);
-		expect(getBuiltinModel("amazon-bedrock", "anthropic.claude-haiku-4-5-20251001-v1:0").inputLimits).toMatchObject({
-			images: { maxPerMessage: 20 },
-		});
+		const bedrock = getBuiltinModels("amazon-bedrock").filter((model) => model.input.includes("image"));
+		expect(bedrock.length).toBeGreaterThan(0);
+		for (const model of bedrock) expect(model.inputLimits?.images?.maxPerMessage, model.id).toBe(20);
 		expect(getBuiltinModel("openai", "gpt-4o").inputLimits).toMatchObject({
 			maxRequestBytes: 512 * 1024 * 1024,
 			images: { maxPerRequest: 1500 },
@@ -195,7 +195,6 @@ describe("builtin providers", () => {
 			["github-copilot", "gpt-6.1-terra"],
 			["github-copilot", "claude-opus-5.5"],
 			["github-copilot", "claude-opus-4.8"],
-			["github-copilot", "kimi-k3"],
 			// #12316
 			["github-copilot", "gpt-5.3-codex"],
 			["github-copilot", "mai-code-2-flash"],
@@ -256,7 +255,7 @@ describe("builtin providers", () => {
 				supportsMidConvoToolChanges: true,
 			});
 		}
-		// Kimi-style tool-bearing system messages survive Moonshot and OpenCode but not Copilot.
+		// Kimi-style tool-bearing system messages survive Moonshot and OpenCode.
 		for (const provider of ["moonshotai", "moonshotai-cn", "opencode", "opencode-go"] as const) {
 			expect(models.getModel(provider, "kimi-k3")?.compat, provider).toMatchObject({
 				supportsMidConvoToolAdditions: true,
@@ -269,7 +268,6 @@ describe("builtin providers", () => {
 				);
 			}
 		}
-		expect(models.getModel("github-copilot", "kimi-k3")?.compat).not.toHaveProperty("supportsMidConvoToolAdditions");
 		expect(models.getModel("openrouter", "openai/gpt-5.6-terra")?.compat).not.toHaveProperty(
 			"supportsMidConvoToolAdditions",
 		);

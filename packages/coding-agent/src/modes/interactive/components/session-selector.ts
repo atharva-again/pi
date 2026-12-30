@@ -375,12 +375,18 @@ class SessionList implements Component, Focusable {
 	}
 
 	setSessionPinned(pinPath: string, pinned: boolean): void {
+		// Pinning reorders the list: keep the cursor on the session it was on.
+		const selectedPath = this.getSelectedSessionPath();
 		this.allSessions = this.allSessions.map((session) =>
 			(session.pinPath ?? canonicalizePath(session.path) ?? session.path) === pinPath
 				? { ...session, pinned }
 				: session,
 		);
 		this.filterSessions(this.searchInput.getValue());
+		if (selectedPath) {
+			const selectedIndex = this.filteredSessions.findIndex((node) => node.session.path === selectedPath);
+			if (selectedIndex >= 0) this.selectedIndex = selectedIndex;
+		}
 	}
 
 	/**

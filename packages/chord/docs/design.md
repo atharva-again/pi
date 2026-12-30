@@ -3,7 +3,7 @@
 The design of Chord v2 (`packages/chord/src`, the package's root export `@earendil-works/chord`) and of how apps (the playground, p3) use it: **the one current statement of every rule** (owner,
 2026-10-24). Every decision is recorded in the decision log `packages/chord/docs/decisions.md` (the history and the
 reasons, kept complete) and folded into this document in the same commit. Where a rule is built, the slice is named
-(`slices.md`); the code follows this document. It replaces `apps/p2/docs/target-design.md`.
+(`slices.md`); the code follows this document.
 
 Marks: everything is decided unless marked **Decision needed** (problem with an example, then options; nothing in such
 a block is settled; section 26 lists them all). **(carried over)** marks behaviour of today's Chord that v2 keeps
@@ -168,7 +168,7 @@ export const Catalog = remote("catalog", { hostAddress: () => Server(), … });
   W6). The gate lasts only for the synchronous setups, never for activation, so it cannot deadlock. **This host's own
   requests before `load` is called** (`get`, `hold`, `registry`, a root's `ctx.get`) would wait for a publication
   nobody started: they throw `not_ready` at once, "call `host.load` first"; a client host with nothing to load calls
-  `load([])` (decision "Mistakes that wait are reported at once" (a), 2026-11-03; footgun 1 of the p2 port).
+  `load([])` (decision "Mistakes that wait are reported at once" (a), 2026-11-03; footgun 1 of the first port).
 - **Then the selected provider is checked** (here: served, the version and fingerprint, the params, the provider's
   own host-address check; over a path: at the provider host). Version checks never look at a same-name registration
   elsewhere. What the check finds:
@@ -259,7 +259,7 @@ Do not pass `context.abortSignal` to `fork`: `host.close` aborts it, which kills
 parent link closes. `resolve` returns the link before the worker has loaded (the worker connects first, W6): made
 later, the link would leave the worker's `hello` unread and the heartbeat would close it during a long `load` (slice
 10's spec review; the deadlock once feared here does not happen: 7a's barrier ends its first pass on a wait on another
-host). The workers component (§23) does this.
+host). An app's worker runner does this.
 
 | Call | Meaning |
 | --- | --- |
@@ -267,7 +267,7 @@ host). The workers component (§23) does this.
 | `load([{ name, facet }], context)` | facets with their plugin names (the plugin's folder path in its root, `acme-suite/polls`: an invalid name is a programming error, `load` throws before it changes anything; a duplicate is refused and listed in `failed`); runs every facet's setup, publishes all of them in one batch (types and registries served, registries composed once, contributions; requests waiting for the publication are placed after it; a registry with contributions and no provider is reported `registry_undeclared`), then waits for the start barrier (section 21: the first outcomes of its host-lifetime objects, slice 7a); a plugin whose setup throws is left out and reported (`load` resolves with `{ failed: [{ plugin, error }] }`, decision "Per plugin at startup and reload"); runs once. Loaders are adapters; base code passes its core facet the same way |
 | `reload([{ name, facet }], context)` | the complete new plugin set after `load` (a facet passed as the same object is an unchanged plugin): staging, then one commit, then every object of a changed or removed plugin takes its fate; resolves with a report (a plugin whose new code fails keeps its old code, listed in `failed`); an invalid plugin name throws before anything changes; one at a time (section 21, slice 7b) |
 | `connect(link, { principal, trusted?, codec? }, context)` | the link to the parent, at most one open; once it closed (a drop), `connect` takes the next, and every remote reference over the parent is held again on it. `principal` = who the parent is |
-| `accept(link, { principal, trusted?, codec? }, context)` | a link from a child; holds and calls on it act as `principal` |
+| `accept(link, { principal, admittedOrigin?, trusted?, codec? }, context)` | a link from a child; holds and calls on it act as `principal`; `admittedOrigin`: the web origin the entry point admitted the link from, which its calls read as `ctx.admittedOrigin` (§4) |
 | `route(Kind, { authorize, resolve, admit? }, context)` | how to reach hosts of a kind (below); called before `load`, once per kind; work arriving on its links runs under `context`; returns a `RouteHandle`: `retry(address)` resolves the address again (D10b), `suspend(address)` stops resolving it until `retry` (R1) and says whether it suspended (held), `recover(address)` is `retry` except that it leaves a suspended address as it is (ERNDL-1293) |
 | `get(Type, params, context, { readyTimeout? })` | a reference once its object is live, waiting through `loading`, `failed { transient }` and `failed { waiting }` up to its `readyTimeout` (section 7); before `load` it rejects `not_ready` at once |
 | `hold(Type, params, context, { readyTimeout? })` | a reference at once that follows its object until released (section 7); before `load` it throws `not_ready` |
@@ -275,6 +275,7 @@ host). The workers component (§23) does this.
 | `revoke(r, context)` | revocation (section 4; slice 4b) |
 | `root(fn, context, { principal? })` | a call scope for code outside objects (a Durable hook, a CLI, an HTTP request): `fn` gets a handler's `ctx`, sealed when `fn` settles, `context` aborts or the host closes (slice 8 D3, section 8); an omitted `principal` acts as the host, an explicit `undefined` runs anonymous (slice 10) |
 | `registry(R, context, { readyTimeout? })` | registry `R`'s composed value for code outside objects once it is usable; while it has none it waits up to its `readyTimeout`, then rejects with the last error (slice 8, 7a, section 17); before `load` it rejects `not_ready` at once |
+| `usableRegistry(R)` | the same value synchronously, when it is usable now (what `registry` would resolve with at this moment: one predicate, a composition or a failure with a last good one), else `undefined`: before the publication (also before `load`), without a provider, before a first good `compose`, a version not served here, from `close` on. It waits for nothing, so a component's first render or a terminal's first draw has the value (`useRegistry`, `TuiScope.registry`, §23; ERNDL-1744) |
 
 **Options of `createHost`:** `address`, `principal`, `principalKey` (section 4; the same function on every host),
 `telemetry` (section 29), `onError`, `closeTimeout`, `readyTimeout`, `heartbeat: { ping?, close? }`, `callWindow` (the
@@ -286,7 +287,7 @@ background, as a tagged `HostError`: `listener_error` (a watch listener threw), 
 threw), `activation_failed { object, failure }`, `close_failed { object, native, error }`, `close_timeout { object,
 native }`, `drain_timeout { object }`, `protocol_error { error }`, `link_closed { reason: "heartbeat", role }` (slice 15
 §4), `resolve_failed { address, error }`; later routine
-errors (slice 5), `derive_failed { object, member?, error }` (a derive's compute threw, once per failure episode, slice 6a), the registries' `registry_conflict { registry, message, plugins }`, `registry_failed { registry, error }`, `contribution_failed { registry, plugin, type?, error }` and `contribution_refused { registry, plugin, type?, version }` (each once per episode, slice 8), `object_failed { object, failure }` (a live object failing, slice 6a, `broken`; `transient` when a `self.follow` source failed, slice 6b R4; `failure` where the value is a `FailureCause`, `error` otherwise, 2026-10-27), `follow_failed { object, error }` (a `self.follow(over, attach)` source failed while live: the member is failed, the object live; once per failure episode, ERNDL-1191; also an ordered source's failure, once per episode for the source while its lists fail quietly, ERNDL-1317, reported on a microtask once the failing call is applied, ERNDL-1381), `query_failed { object, query, error }` (a live read's run failed after its object went live, once per episode; for a list over an ordered member a failure of its path or a `project` that threw, `query` the member's label, reported on a microtask once the failing call is applied), `job_interrupted { object, job, id, restarts }` (a persisted run ended at the restart limit, slice 6b D6), `parked_long { object, waitingFor, state, since }` (an attempt parked longer than its `readyTimeout`, whatever its blocker, once per parking episode: a diagnostic of a ring across hosts started at the same moment or a long wait, slice 7a, audit A11, §6), the reports of mistakes that would otherwise look like slowness (decision "Mistakes that wait are reported at once", 2026-11-03): `registry_undeclared { registry, plugins }` (at a publication, or when a host-lifetime object's contributions enter, a registry with contributions and no provider here, naming its contributing plugins; again only once they change), `unbound_long { waitingFor, error, since }` (a request waiting unbound after the publication, below) and `transaction_cancelled { object, error }` (§8), and `storage_failed { error }`
+errors (slice 5), `derive_failed { object, member?, error }` (a derive's compute threw, once per failure episode, slice 6a), the registries' `registry_conflict { registry, message, plugins }`, `registry_failed { registry, error }`, `contribution_failed { registry, plugin, type?, error }` and `contribution_refused { registry, plugin, type?, version }` (each once per episode, slice 8), `object_failed { object, failure }` (a live object failing, slice 6a, `broken`; a reload fate whose start threw, or a new host-lifetime object's start after a reload's commit, `broken`, the object removed and the reload going on; `transient` when a `self.follow` source failed, slice 6b R4; `failure` where the value is a `FailureCause`, `error` otherwise, 2026-10-27), `reload_step_failed { step, name, error }` (a step of a reload after its commit threw on one item, a fault in Chord: reporting the undeclared registry `name`, or waking a request waiting for `name`, which lets go of what it took and ends with the error; the reload went on, §21), `follow_failed { object, error }` (a `self.follow(over, attach)` source failed while live: the member is failed, the object live; once per failure episode, ERNDL-1191; also an ordered source's failure, once per episode for the source while its lists fail quietly, ERNDL-1317, reported on a microtask once the failing call is applied, ERNDL-1381), `query_failed { object, query, error }` (a live read's run failed after its object went live, once per episode; for a list over an ordered member a failure of its path or a `project` that threw, `query` the member's label, reported on a microtask once the failing call is applied), `job_interrupted { object, job, id, restarts }` (a persisted run ended at the restart limit, slice 6b D6), `parked_long { object, waitingFor, state, since }` (an attempt parked longer than its `readyTimeout`, whatever its blocker, once per parking episode: a diagnostic of a ring across hosts started at the same moment or a long wait, slice 7a, audit A11, §6), the reports of mistakes that would otherwise look like slowness (decision "Mistakes that wait are reported at once", 2026-11-03): `registry_undeclared { registry, plugins }` (at a publication, or when a host-lifetime object's contributions enter, a registry with contributions and no provider here, naming its contributing plugins; again only once they change), `unbound_long { waitingFor, error, since }` (a request waiting unbound after the publication, below) and `transaction_cancelled { object, error }` (§8), and `storage_failed { error }`
 (slice 6a), which every app must handle: Chord never ends the process,
 the app exits with its own code for its supervisor or reopens.
 
@@ -305,6 +306,14 @@ section 21), a job `finish` backs off 1 s to 60 s, provider-side `linger` is per
 - **Incarnations** are minted by Chord (uuidv7, code copied from pi-ai, no dependency), never passed in, and carried
   in the link handshake (`hello`): the other side sees a restart as a new incarnation of the same identity;
   references to it re-hold.
+- **`uuidv7()`** (the root's export) is the same generator, for apps' own new UUID ids (a row's key, a record's id):
+  the ids one process's generator mints sort in the order it minted them (a clock going back included), so new keys
+  sit together in their index instead of anywhere in it. That is locality, not an order: ids of other processes
+  interleave by their milliseconds only, keys of another format sort where they sort, and mint order is not commit
+  order. An id derived from a key (a UUIDv5) is the app's to make: Chord has no helper for it. Chord's own random
+  UUIDs are uuidv7 too: the telemetry recorders' span-id scopes of the server's
+  store and of a worker. Ids are opaque, so
+  rows stored with random (v4) ids before stay as they are.
 - **Entry points vary** (loopback or tunnel WebSocket servers, Radius dialing out and delivering channels, a DO edge,
   memory), so the kernel has no `listen`; each entry point authenticates and calls `accept`. Radius no longer needs to
   pose as a loopback request with a secret header.
@@ -313,7 +322,7 @@ section 21), a job `finish` backs off 1 s to 60 s, provider-side `linger` is per
 - Compared with today's Chord: same shape (`createHost`, `connect`, `accept`, `route`, `load`); gone are string host
   names and prefix parsing, app-managed generations, the duplicate `upstream` option, `opaque` runtime objects and the
   loader inside the kernel.
-- **Worker keep-alive** works as in p2: the worker counts, the app's supervisor decides. **`host.activity`** (slice 4b;
+- **Worker keep-alive:** the worker counts, the app's supervisor decides. **`host.activity`** (slice 4b;
   owner, 2026-10-24) is a JSON `Watchable` of `{ references, calls, jobs, lingering }`: holds arriving over links,
   method calls running on this host, running jobs, provider-side lingering objects. Counters are kept where the work
   happens; a change marks it dirty and it is published at most once per microtask turn with changes. A hold placed
@@ -322,7 +331,7 @@ section 21), a job `finish` backs off 1 s to 60 s, provider-side `linger` is per
   `host.references` (§19) lists bound holders only: same-host bindings and arriving wire holds. Several references of a
   consuming host sharing one hold (§7) are one entry there and one count here, until that hold ends. Core code
   reports it plus Durable tasks (the core `Harness`); the server's supervisor stops the worker when all are zero for
-  the idle time (p2: 5 minutes, checked every second). Chord provides the counts, no idle logic.
+  the app's idle time. Chord provides the counts, no idle logic.
 
 ### Routes
 
@@ -351,7 +360,7 @@ host.route(Session, {
   otherwise); it is never called for a link the route takes, and neither it nor the link's close listener may throw.
   A rejection (the started worker died before it returned its link) is no failure of the route: not reported
   (`resolve_failed`), not kept as the address's failure; the holders wait suspended. A starter whose start failed
-  for a reason of its own reports that itself (the workers component's `worker_failed`). "Still suspended" is at the
+  for a reason of its own reports that itself (the runner that forked it). "Still suspended" is at the
   moment the `resolve` completes. A suspension lifted meanwhile for a holder (a `retry`, or the last holder's release
   followed by a new hold) takes the link as usual, and a rejection then served nobody too: the address resolves again
   (D120: such a lift asks for a start; the new `resolve` ran under no suspension of its own, so its rejection is a
@@ -361,11 +370,11 @@ host.route(Session, {
   status; a rejection's message in its `error` attribute). A `resolve` that never settles is the app's (it bounds its own `fork`); getters still time out.
   `opened(incarnation)`, when returned, is called once at the link's handshake with the incarnation of the host at
   the other end (its calls' `ctx.incarnation`), before anything else that host sent is handled and before this host
-  sends on the link (the workers component records it in its state, §23); never for a link that closes before its
+  sends on the link (an app's runner may record it); never for a link that closes before its
   handshake.
 - **Failure and re-resolve** (slice 10 R2, owner, 2026-10-30; replaces the per-address backoff): a route has no
   timer. A rejected `resolve` (reported `resolve_failed`; a `resolve` that throws synchronously is the same rejection,
-  settled in the call that started it: the workers component's resolve of a failed address does that, D176) or a
+  settled in the call that started it: a runner's resolve of a failed address may do that, D176) or a
   returned link already closed fails the route's holders
   with its error (`failed`, not an endless `loading`); the route resolves again only for a new hold (a reference
   joining a held remote object on such an address, §7, counts as one), on
@@ -376,8 +385,8 @@ host.route(Session, {
   meanwhile holds on its own and fails `unavailable` (it joins no held object, §7). `RouteHandle.recover(address)` is
   `retry`, except that a suspended address is left as it is: a failed address resolves again now if held, a
   suspended one stays suspended (a rollout clearing failures keeps a stopped address stopped). A network route that wants to reconnect
-  keeps its own policy in its `resolve`. The workers component answers a failed address's `resolve` with its stored
-  failure at once: workers never restart by themselves (§23).
+  keeps its own policy in its `resolve`. An app's runner whose workers never restart by themselves answers a
+  failed address's `resolve` with its stored failure at once.
 - **A route's admission** (slice 14, `slice-14.md` §2.3; `host/route-admission.ts`): with `admit`, the route asks
   before anything starts. One decision per (principal key, address) with holds on the route, asked after
   `authorize`, shared by those holds, released with the last. `admit` declares what it reads as a type's admission
@@ -405,7 +414,7 @@ host.route(Session, {
   lives with its holds on the routing host and takes no fate in a reload; its references follow the reference
   rules (§7).
 - Chord closes a route link itself only at `host.close`, on the heartbeat and on a protocol error; stopping idle
-  workers is the app's (`host.activity`, the workers component, §23).
+  workers is the app's (`host.activity`).
 - Work arriving on a route's links runs under the context given to `host.route(Kind, options, context)` (slice 4b).
 
 ### Links
@@ -705,8 +714,8 @@ drops, folds or resets.
 
 - The app defines its principal type `P`: JSON, every member of the union with a `kind`, a type alias (not an interface),
   unversioned (owner, 2026-10-22): Chord never persists principals, base code changes every host at once, links stamp
-  them. Objects persist a projection with its own schema, never the principal (p2: chat's `Author { kind, id, name }`).
-  p2: `owner` (`access: "local" | "relay" | "device"`), `guest` (`session`, `mode`, grant revision), `server`,
+  them. Objects persist a projection with its own schema, never the principal (a chat's `Author { kind, id, name }`).
+  For example: `owner` (`access: "local" | "relay" | "device"`), `guest` (`session`, `mode`, grant revision), `server`,
   `worker` (`session`). p3: `owner`, `person`, `worker`, `server` (p3's decisions "The principal is identity only" and "Persons, guests
   and links": no guest kind; what a person may reach is data, read by admissions).
 - **Links stamp principals.** A caller's own data never sets its principal.
@@ -731,7 +740,7 @@ drops, folds or resets.
   So a guest's call on the server whose handler `ctx.get`s a worker type reaches the worker as the guest and gets what
   the guest is granted; two references with different principals are two remote objects. A server object that acts as
   itself towards a worker takes the reference with `self.get` in its own object or in a server root (`host.root`,
-  acting as the host), never with the method's `ctx.get` (owner, 2026-11-03; p2's footgun 7): the owner calls
+  acting as the host), never with the method's `ctx.get` (owner, 2026-11-03; footgun 7 of the first port): the owner calls
   `Search.rebuildIndex`, whose `ctx.get(IndexScan, { session })` reaches the worker as the owner, and a worker
   factory checking `principal.kind === "server"` refuses it.
 - **Upward is a boundary:** a worker's hold of a server type goes over its parent link, and the server ignores
@@ -740,6 +749,17 @@ drops, folds or resets.
 - **The caller's incarnation** (R20, Q13): `ctx.incarnation` is the incarnation of the host where the call started
   (from the handshake, or from the hold's field on a parent link), next to `ctx.principal`, not part of the principal
   or its key, never sent as data by apps; it is this host's own for local calls (section 25 uses it as a fence).
+- **The admitted origin** (owner, 2026-12-14): an entry point that admitted a child link from a web origin says so
+  (`accept`'s `admittedOrigin`; the HTTP links endpoint gives the upgrade's `request.origin`, §23), and every call on a
+  hold arriving on that link reads it as `ctx.admittedOrigin`, so server code learns where a page is (whether a browser
+  can come back to Pi on this machine's loopback or on an allowed https host) from Chord's admission, never from the
+  page's input. It is the link's, stamped like the principal and beside it: not part of the principal or its key (one
+  person's tabs on two origins share their objects; each call sees its own link's), not in a reference's sharing key,
+  not carried by `ctx.get` (a reference made in a handler acts with the principal and incarnation only) and never sent:
+  a hold relayed to another host (a worker) has none there, and server code passes it on as data where a worker needs
+  it ("upward is a boundary", above). None for any other call: this host's own, a local object's handler (it acts as
+  the host), over a parent or route link, a root, a routine, a job. A context value on the link's context was rejected:
+  an object a hold activates keeps that context, so its own work would see its first holder's origin.
 - **Revocation** (slice 4b) is a typed app function, not field matching:
 
   ```ts
@@ -984,6 +1004,33 @@ host.serve(Notes, ({ session }, principal, admitted, self) => ({
   a stack or a cause; plugin errors never use Chord's codes. An error rebuilt from the wire is not copied and only its
   envelope is checked; a malformed envelope is a protocol error. Chord's root exports `invalid` and `forbidden`, which an
   app's API re-exports, so a plugin throws a decided `ChordError` (decision "Tutorial gaps" (4)).
+  **A kept error keeps no code** (decisions "A kept error and an object's creator keep no code", "Kept failures are
+  inert copies"). An error kept long would keep the code that raised it: V8 keeps the function and receiver of every
+  frame of a stack until it is read as text (a retired plugin generation, every facet a host's `load` loaded), and an
+  error of a plugin's own class keeps that class (its methods, what they close over), as a cause that is a closure does.
+  So Chord hands errors on and keeps them in two ways (`data/kept.ts`). **Originals go only to whoever is handed the
+  error at that moment; everything stored, queued or read later is the kept copy.**
+  - **Handed on at the moment** (a call's rejection, a context's abort reason, the report to `onError`, the read whose
+    compute threw): the original error, its stack and its causes' (`cause`, an `AggregateError`'s `errors`) made text
+    first (`handedOut`). What an app keeps of it (a log of `onError`'s reports, a call's failure in page state) is its
+    own choice.
+  - **Stored, queued or read later** (every watch's failure call, queued or not, and a watch's opening failure; a later
+    read; an object's, a reference's, a hold's, a route's or a source's failed, refused or ended state and last failure;
+    an attempt's abandonment and parked cause, its jobs' seal; a readiness refusal; a registry's composition or mapping
+    failure; a pending attachment's failure; a job run's outcome; the reports `load` and `reload` return): an inert copy
+    (`keptError`), made once where it is stored: an error of the platform's class (ChordError, PluginError, or the
+    built-in class it derives from), its name, message and stack as text, a ChordError's or PluginError's code, reason
+    and details, its other own enumerable data fields as JSON data (its name, message and stack are read once, guarded;
+    every other field, its cause and an aggregate's entries are read as own data fields, never running an accessor; what
+    is not JSON is left out), its causes copied alike, read only by the walk. Cause chains are walked without recursion,
+    a loop or a shared cause once; neither copying nor formatting ever throws (an error it cannot read becomes one that
+    says so). An error Chord made without a stack or a cause is inert as it is. A thrown value that is no error is kept
+    as itself when primitive, else as its JSON data, with no prototype where it had none (so a message read from the
+    copy names it as one read from the original would: "[an unprintable object]").
+  An attempt's first dependency check keeps its cause only while its park lasts. What a parked or broken attempt shows
+  of a dependency's failure is such a copy, never the dependency's error: its cause is compared by value, so it keeps
+  the first of failures alike, which would be the first retired provider's. Errors that describe a state ("waiting for
+  X", "X is loading") and errors rebuilt from the wire are made without a stack.
 - **Methods return data,** never objects; an object is handed out as its address and the receiver does `ctx.get`.
 - **No callbacks as arguments,** on either kind: behaviour goes through registries, multi-step work through jobs,
   input through flows, runtime services through core objects. Real schemas instead of `Type.Unsafe`.
@@ -1032,12 +1079,16 @@ host.serve(Notes, ({ session }, principal, admitted, self) => ({
   a job or routine start); commits are checked when they enter the store's commit step (sealed: rejected `released`,
   nothing written) and at adopt (sealed during the SQL: durable, adopted into the object's documents, its staged job
   changes adopted into the object too: decision "Second spec review: the majority" (3)); at the seal a transaction not yet in the step is aborted and the line released, a started step
-  finishes before teardown completes; cleanup (references, presence, activity counts) still runs.
+  finishes before teardown completes; cleanup (references, presence, activity counts) still runs. A change of an
+  admission to another value seals too, but passes by the calls that committed ("Admission", "A call that committed
+  answers").
 - **Ending** (slice 1, 2): new calls are rejected; every caller of a running call gets `released` at once; the
   handler keeps running in the background under an aborted context and its `self.tx` throws `released` (a running
   method can change nothing after the end). Each call runs under a context aborted by its caller and by the object's
-  end (one controller per attempt, linked until the call settles; a caller's cancellation aborts only its own call); a
-  call whose caller context is already aborted is rejected before its handler runs. Then the **drain** waits for the
+  end (linked until the call settles: to the attempt's one controller, or on an admitted attempt through an abort of
+  its own that the attempt aborts, so a change of its admission can pass by a call that committed; a caller's
+  cancellation aborts only its own call); a call whose caller context is already aborted is rejected before its
+  handler runs. Then the **drain** waits for the
   handlers' own promises, bounded by `closeTimeout` (`drain_timeout` reported), natives close in reverse order,
   documents are dropped, derives detached, and references released last (closes may use them). Routines stop and jobs
   follow their rules (slice 5).
@@ -1123,7 +1174,20 @@ host.serve(Notes, ({ session }, principal, admitted, self) => ({
   backoff window is skipped, an attempt starts now, holders are told `loading`. `retryOn` sources must live independently of the
   attempt (registry values); a reference's member is a type error. A facet cannot fail
   after `load`: its setup only declares (a throwing setup leaves its plugin out of `load`, reported in `load`'s
-  `failed`; decision "Per plugin at startup and reload"; owner, 2026-10-26, 2026-10-30).
+  `failed`; decision "Per plugin at startup and reload"; owner, 2026-10-26, 2026-10-30). A failure an object shows is
+  kept as an inert copy (section 5, "A kept error keeps no code").
+- **What an object keeps of its creator** (decision "A kept error and an object's creator keep no code"): an object
+  is made under its first getter's context (a method's `ctx.get`, a factory's `self.get` during its attempt's
+  activation, a root, a hold), without that context's cancellation (one getter's cancel does not end a shared object).
+  It keeps the rest of it only while its first activation runs: that activation is its creator's work (old work during
+  a reload, §21; its opener's gate waits; the route whose admission asked for it). Once that activation ended (live,
+  failed, abandoned) or the object ended, it keeps only the creator's telemetry (the parent of the spans its later work
+  makes, and the metrics that work counts), and every context made from it (its attempts', their openers', routines',
+  follows', documents') sees the cut: a long-lived object made under a short call keeps neither that call, nor the
+  attempt or object that made it, nor their code. **A limit:** a first activation that stays parked keeps its
+  creator's chain until it goes on or ends: parked on its dependencies it shows `loading` or `failed { waiting }` and
+  is reported `parked_long`; parked on its first admission's denial it shows `failed { denied }` (no `parked_long`, as
+  for any denial) until it is allowed.
 
 ### Admission (slice 14; `slice-14.md` §2; `host/admission.ts`)
 
@@ -1173,24 +1237,59 @@ host.serve(Transcript, (params, principal, { mode, granted }, self) => ({ title,
   | --- | --- | --- | --- |
   | an equal value (canonical JSON) | nothing | | |
   | a source is loading: its provider restarts, a link is down | **keeps its last decision** | go on | unchanged |
-  | another allowed value | sealed, a new attempt admits | rejected `unavailable` | `loading`, then `bound` |
-  | `deny` | sealed, the new attempt parks denied | rejected `forbidden/revoked` | `failed { denied }`, in that flush |
-  | a source failed or ended; reading the decision throws | sealed, the new attempt parks on the source | rejected `unavailable` | `failed { waiting }` |
+  | another allowed value | sealed, a new attempt admits | rejected `unavailable`; one that committed answers with its result | `loading`, then `bound` |
+  | `deny` | sealed, the new attempt parks denied | rejected `forbidden/revoked`; one that committed answers with its result | `failed { denied }`, in that flush |
+  | a source failed or ended; reading the decision throws | sealed, the new attempt parks on the source | as for another value | `failed { waiting }` |
 
-  No drain on a seal: callers are rejected at once and the sealed attempt publishes nothing more (a commit admitted
-  before the cut stays durable). Its teardown runs in the background, as any ending's; the next factory waits for
-  it. A call that crossed a seal on the wire waits at the gate and runs on the next attempt under its value.
+  No drain on a seal: callers of the calls that did not commit are rejected at once and the sealed attempt publishes
+  nothing more (a commit admitted before the cut stays durable). Its teardown runs in the background, as any
+  ending's; the next factory waits for it. A call that crossed a seal on the wire waits at the gate and runs on the
+  next attempt under its value.
   **Two limits, accepted:** a source whose successor fails or parks after a reload seals every object that reads
   it; a source whose new contract the readers' version does not fit (`contract_mismatch`) is failed, not loading,
   so in a rollout, server first, every admitted object on a worker is sealed until that worker's step. **Admission
   sources `accept` their previous version.**
+- **A call that committed answers** (ERNDL-1721). Problem: a caller whose own write takes a tick it was admitted with
+  (the last thing of a kind it may make, a lower role of its own) was rejected `unavailable` for a write that went
+  through, and a retry made a second thing.
+  - **Committed:** a call is committed once a commit under it passed the seal fence: it entered the store's step, or
+    it adopted in memory (a transaction that changed nothing commits nothing). A commit that entered the step counts
+    even when its step check then refuses it: the call answers with that refusal, as it would without the seal. A
+    commit of a call it made on this host counts as its own: the call chain carries it up (`CallNode.commit`, through
+    `DocumentsOwner.committed`); one made for it on another host does not (the chain stops at the link).
+  - **Spared:** no change of its admission cuts a committed call, a denial included (decisions.md, "A call that
+    committed answers through a denial"): its caller gets what its handler returns, and the new admission holds from
+    the next call on; a call that did not commit is rejected, `forbidden/revoked` for a denial, `unavailable`
+    otherwise. Its ctx stays unaborted, so the calls it waits on answer; its own object's transactions after the seal
+    are refused `released`, as on any sealed attempt; the teardown's drain waits for it (so the next attempt's factory
+    waits for it too, up to `closeTimeout`), and its caller can still cancel it past that drain. Over a link the
+    same: another value shows `loading`, which keeps the hold's calls in flight, each answered by the instance it runs
+    on; a failure, a denial included, unbinds the hold, and the provider leaves a committed call to its instance
+    (`unboundByFailure`: a served call is a node of the call chain, so a commit under it marks it).
+  - **Until its answer settles, two transitions end it**, as they end the current attempt's calls; the exception is
+    that readmission's alone, and the object keeps the sealed attempt until then. The object's end (`released` on its
+    host; over a link a removal of its type answers the call `unavailable` "… is not served here", §21), at once. A
+    reload's commit (`released`): new code replaces the call's, and the call ends once its sealed attempt's drain is
+    over, at once when it is (always for a restart: a live object's attempt ran its factory only after that drain), so
+    one that finishes within the drain still answers. Retiring the call adds no wait to the reload commit. A retry's
+    report still waits for its dependency check, which can follow the old drain. The drain waits for no successor
+    (§21). A call spared on code the reload replaced already, by a readmission that app code inside the reload's fate
+    makes (a routine's stop, an opener's abort), is retired as it is spared. A call a readmission spares on a restart's
+    draining old attempt drains with it and ends at its seal. A denial (whichever path shows it) and a failure of the
+    successor (its factory, a live failure) end nothing of it: the call answers.
+  - **A limit:** a spared call that waits on its own object (calls it, `ctx.get`s it and waits for it live, or waits
+    on an object that needs it) waits for the successor, which waits for this drain: it stalls until `closeTimeout`
+    and then fails `released`. After a write that may change its own access, a handler answers without waiting on its
+    own object.
+  - **Cost:** §30 ("an admitted object", "a commit past the seal fence").
 - **A rebuild keeps the admission's requests** until a later attempt's admission bound its own: a source held only
   by admissions never ends across a rebuild.
 - **What a denial keeps** (ERNDL-1536; decisions.md, "A reference that goes away keeps its last state"; it
   replaced "a denial keeps no value"). Access withdrawn is a failure like any other for the denied object's
   references: their sync reads keep the last state (member values, `ref.granted` and its given members, the last
   grant), a watch gets one `failed` call and stays open, a derive over a member computes on its last value, and calls
-  reject (`forbidden`, `forbidden/revoked` for those in flight). Over a link the consumer keeps its replicas, unbound.
+  reject (`forbidden`, `forbidden/revoked` for those in flight, except one that committed: it answers with its result,
+  "A call that committed answers"). Over a link the consumer keeps its replicas, unbound.
   The next allow binds again: fresh values (a watch's next value whole) and the new grant. Nothing new arrives while
   denied (the provider released the hold); what arrived is out anyway. A UI hides what `ref.state` says is denied.
 - **A failed admitted object follows its admission** (code review 1): an object whose factory broke, or that failed
@@ -1362,7 +1461,8 @@ location are dropped.
   means a value this reference received while live. Joining an object that is not live (loading, failed), it has
   seen no member; joining a live one, it has not seen the members failed or missing from the binding. Until a
   value arrives for such a member after the join (read or not, while its watches exist or not), the member shows no
-  last value (a watch on it rejects with its error, as on a fresh failed snapshot; holding and vanishing keep none);
+  last value (reads throw its error and a watch on it waits for that value, as on a fresh failed snapshot, section 11
+  "A source with nothing to start a watch at"; holding and vanishing keep none);
   from then on its own last-value rules apply, across later failures, rebinds and a private retry.
 - **References across a reload** (slice 7b §6): a reference is never ended by a code change. Its object restarted: it
   follows the old instance while that serves its version, then the new instance (above; a hold over a link gets a fresh `bound`, §22). Its version no longer accepted, or a member of it refused (`contract_mismatch`): it leaves the object and waits
@@ -1396,7 +1496,9 @@ location are dropped.
   end take last values of the members followed then; one with no value yet keeps nothing). It does not count for
   hydration, unless the hold declared it (`follow`, below): `host.get` resolves without it. `watch` on it follows it and
   resolves once its value arrived (`openWhenValued`: one run of the reads behind it on this host, one round trip over a
-  link), or rejects with its first failure, never letting go of it in between. Getting or losing its value by its
+  link), never letting go of it in between; a failure before that value is waited through (the member retries or heals
+  while followed), and the watch rejects only when the reference ends or its context aborts (ERNDL-1797, section 11 "A
+  source with nothing to start a watch at"). Getting or losing its value by its
   followers alone marks the derives over it (in a batch of their own). On this host the reference's follow is the
   provider member's follow (a derive's sources, a reader resumed), and its object counts it (section 11, "Object-level
   demand"). Over a link the consumer's `RemoteObject` counts, per followed member, the references following it; the set
@@ -1440,6 +1542,9 @@ location are dropped.
   `FollowedName<C>` types them where the contract is known, and a name that is no followed member throws
   `invalid/member`; an ended reference throws its end (it follows nothing any more). A page's held objects take one for
   the names a later holder adds to a reference held with a smaller set.
+- **Which members are followed** (ERNDL-1744): `followedNames(contract)` answers the followed state members of a
+  contract's current version (`listOf`, `whileFollowed`), as `memberNames` answers its members: for code that names
+  the members it reads and follows the followed ones among them (a page's hold, whose `read` names plain members too).
 - **Remote references of one host share a hold** (decision "References share one wire hold", owner, 2026-11-09 and
   2026-11-12): an eligible reference to a remote object this host holds for the same type, version, fingerprint,
   params, address (the one its placement computed) and caller (its principal's JSON as the wire carries it, and its
@@ -1453,7 +1558,12 @@ location are dropped.
   key's object failed `waiting` over a link (refused there: a new hold is a new request, and a relay's failed route
   resolves again for it) holds anew; a broken remote object leaves the index for good (also after it recovers); a
   private retry after `too_large/part` (below) is never indexed. Within one commit, the watch callbacks of several
-  references sharing a replica run in subscription order, not hold order. No hold survives its last reference.
+  references sharing a replica run in subscription order, not hold order. No hold survives its last reference. **The
+  shared object keeps the data its key names, never a consumer's contract** (decision "A shared remote object keeps no
+  consumer's contract"): its type's name and the contract's current version as data (members, grants, fingerprint);
+  its references may hold different copies of one contract (each plugin generation bundles its own, whose `hostAddress`
+  is that generation's code), and a copy kept by the shared object would keep its generation alive after a reload for
+  as long as the hold lives. A private retry places with the retrying reference's own contract (below).
 - **`ref.state`** is a `NativeWatchable` (slice 3b) of a tagged value; watches get each new state:
 
   ```ts
@@ -1469,7 +1579,7 @@ location are dropped.
 | object loading or restarting | park until live | readable (`loading`) |
 | unbound (not served, another version) or parked on a failed dependency | reject at once with the cause | `failed { waiting }` (slice 7a) |
 | object `failed` | reject at once with the cause | `failed` with cause and `retryAt` |
-| denied (slice 14) | reject at once with `forbidden` (`forbidden/revoked` for those in flight) | the last state: values and the last grant (one `failed` call to watches), until the next allow binds again |
+| denied (slice 14) | reject at once with `forbidden` (`forbidden/revoked` for those in flight, except one that committed, §6) | the last state: values and the last grant (one `failed` call to watches), until the next allow binds again |
 | ended (released, its object ended, revoked, `gone`, its host closed) | reject at once with the end's error | the last state, for good (below) |
 
 - **A reference that goes away keeps its last state** (ERNDL-1536; decisions.md, "A reference that goes away keeps its
@@ -1501,8 +1611,10 @@ location are dropped.
   { hold, hops }` message, which also re-runs a refused hold's start: the host address, binding; design audit 2026-10-27;
   on a parked object it passes on to the failed dependencies, §6); success goes `loading`, then `live`. A retry of a
   shared hold the provider refused restarts it for every reference sharing it; after `too_large/part` the retrying
-  reference alone moves to a new private remote object, placed anew, keeping its own watches, subscriptions, calls and
-  last values (the others stay failed until they retry). A provider
+  reference alone moves to a new private remote object, placed anew by its own contract (its own `hostAddress`: its
+  path and the address its hold names from that one placement; one that throws fails only it, broken; a reference
+  released while its placement runs holds nothing), keeping its own watches, subscriptions, calls and last values (the
+  others stay failed until they retry). A provider
   tells a pending hold's consumer each failure (`failed`, with the rest of its backoff window for a transient one),
   each new cause of an object parked on a failed dependency, and the next attempt (`loading`).
 - **Parked calls** (slice 3b): calls made while the reference is loading are queued in order, each waiting at most the
@@ -1533,10 +1645,11 @@ location are dropped.
 
 Every handler gets a `ctx` (a `Context`): `telemetry` (the current span, section 29), `abortSignal` (the caller
 cancelled or the object ended; there is no per-call deadline), `principal` (the caller as its link stamped it; on a
-local object's handler the host's principal, none on a client), `incarnation` (the calling host's, section 4), and
+local object's handler the host's principal, none on a client), `incarnation` (the calling host's, section 4),
+`admittedOrigin` (the web origin an entry point admitted the call's link from, section 4; otherwise none), and
 `get(Type, params, { readyTimeout? })` (references as the caller sees them, released when the handler settles; a
 `get` after that throws `released`), and `trace(name, attributes, fn)`: `fn` in a child span of `ctx.telemetry` with a
-child `ctx` (the same principal, incarnation, signal and `get`, its references the handler's), so calls inside are
+child `ctx` (the same principal, incarnation, admitted origin, signal and `get`, its references the handler's), so calls inside are
 parented under it; a throw marks the span failed (`trace_failed`) and is rethrown; without an adapter that records,
 `fn` gets `ctx` itself (slice 9; round-3 cut C11 kept, as this section already stated it); in a job's `run` also `jobId`
 and `state` (slice 5). Pass `ctx` to everything you wait
@@ -1544,10 +1657,12 @@ on. Code outside objects gets a `ctx` from `host.root` (slice 8). Durable's `Con
 (`../context`); bridging is explicit. No code versions, no request ids. A method's `ctx` is also a node of its **call
 chain** (the attempt the method runs on, then the chain of the call that made it): during a reload it tells old work
 from new (section 21), so a root opened inside a method takes the method's `ctx` (`withoutAbortSignal(ctx)`), never a
-fresh context.
+fresh context. An object a `ctx.get` creates keeps that chain only for its first activation, then only the `ctx`'s
+telemetry (section 6, "What an object keeps of its creator"): its own later work (routines, follows, its natives'
+calls) is its own, not the caller's.
 
 **Await what you start in a root or a handler** (decision "Mistakes that wait are reported at once" (e), owner,
-2026-11-03; footgun 10 of the p2 port). What is started with a context ends with it: a root's scope seals when `fn`
+2026-11-03; footgun 10 of the first port). What is started with a context ends with it: a root's scope seals when `fn`
 settles, a handler's context aborts when its caller cancels or its object ends, an attempt's at its seal. A document
 change or transaction (`handle.change`, `retire`, `self.tx`, `job.start`) that did not commit because its context
 ended first (it waited on its object's line, or `fn` returned before it committed) rejects with that context's abort
@@ -1960,7 +2075,7 @@ host.serve(DraftStore, (_, self) => {               // local, empty params: may 
   one backend transaction at the queue's next turn: each keeps its own step, seq and outbox commit, and memory follows
   commit by commit after `COMMIT`, in queue order. A refusal in a group rolls it back whole and its commits run again
   one by one, so only the refusing commit is refused (`store/book.md`).
-- **`store.onCommitted(listener, onError)`** (built with p2's backup coordinator, 2026-11-11; no decision): calls
+- **`store.onCommitted(listener, onError)`** (2026-11-11; no decision): calls
   `listener` with the new `lastSeq` once commits are durable and adopted (a commit, a group, a series, an applied
   batch), in a microtask of its own, never inside a commit, once for however many commits it covers; a listener that
   throws is removed and its error handed to `onError`, never to the commit. Returns its removal.
@@ -2840,8 +2955,9 @@ The rule: a followed member (`listOf`, `whileFollowed`, section 5) runs only whi
 - **Availability is part of a source's state.** A source's start is a value, a failure (with its last good value) or
   `none`: no value because nothing follows it or it has not run yet (`valueless` asks for `none`, nothing is thrown to
   find out). Framed sources, derives and reference members keep what their watches have as none, a value or a failure
-  they were told: a first failure (none → failed) reaches every watch and subscriber waiting for a first outcome, a
-  failure after a value is told once, a failure after a failure is not; the next value is `[["r", value]]`. A derive
+  they were told: a first failure (none → failed) reaches every subscriber waiting for a first outcome (a watch waiting
+  to open wakes and goes on waiting: a failure with no last value is nothing to start at), a failure after a value is
+  told once, a failure after a failure is not; the next value is `[["r", value]]`. A derive
   over a source with no value is `none` itself (nothing reported); a reference member whose followed member gets or
   loses its value by its followers alone marks the derives over it.
 - **Readers pause.** A reader's source (a `self.liveQuery`, a `self.count`, a `self.list`, and in a version with
@@ -2884,11 +3000,55 @@ The rule: a followed member (`listOf`, `whileFollowed`, section 5) runs only whi
   members tap the instance when it goes live, from the counter then (nothing emitted before is replayed). Waiting for
   that outcome observes the member (as a dependent) and follows nothing, so a getter cancelled meanwhile leaves the
   member with no follower.
-- **A source with no value yet.** `watch` on a source whose start is `none` (a paused reader, a derive over one, a
-  reference's or replica's followed member) follows it until its first value or failure, then opens the watch at that
-  value (`openWhenValued`; a first failure rejects, as for a source that never had a value). A UI binding
-  (`useWatch`) keeps its watch while its component is mounted (D5). Reading `.value` follows nothing: it throws
-  `not_ready`.
+- **A source with nothing to start a watch at** (ERNDL-1797; decisions.md "A watch waits through a first failure").
+  Problem: a list whose first run failed made `watch` reject, and a UI binding took the rejection for "no more changes":
+  it never showed the list's recovery or any change after it, and, when it was the list's only follower, the list
+  paused and never retried. A rejection cannot tell a failure the source recovers from from an end, so the wait is
+  `watch`'s. `watch` on a source whose start is `none` (a paused reader, a derive over one, a reference's or replica's
+  followed member) or a failure with no last good value (a first run that failed, a member failed or not granted
+  before the reference saw a value) follows it until a watch can start: a value, or a failure after one, then opens
+  there (`openWhenValued`). A failure before that is waited through, as a reference's first values are
+  (`firstValues`): the source recovers on its own while followed (a derive recomputes, a list's source attaches again
+  after its backoff, a later binding brings the member back), and the waiting follow is what keeps it followed.
+  - **What wakes it:** each frame of the source (a value, a failure), its end, and `Subscriber.recheck`. A failure
+    after a failure sends no call, so when its subscribers were told a failure with no last value and the batch gave
+    it one (a value and a failure in one batch, a derive read mid-batch, a re-bind to a member failed after a value),
+    or a reference member's move made it ended (a re-bind onto an ended re-exposed reference), the source tells its
+    subscribers to check again, and only the waiting one acts. The source's frame marker says which kind of failure
+    its subscribers were told, so a repeated failure, with a last value or without, walks no subscriber. Nothing
+    polls: each pass waits for one of these; one waiting subscriber per pending watch is removed when it resolves,
+    rejects or aborts.
+  - **What rejects it:** the context's abort, or the source's end, with the end's error (`Source.ended`, which each
+    source that can end answers from its own state: its owner, reference or attempt gone). A reference's member
+    rejects with its reference's end (`released` for a release while a watch waited), never the member's own failure
+    a read keeps; one that forwards directly to an ended reference's member (a re-exposure, chains too) rejects with
+    that reference's end at once, while one with a kept value still opens at it (section 7). A derive over an ended
+    source is no end: it stays live on what it computes. A watch asked for inside a commit or a compute throws
+    `invalid/reentrant` before it waits. A `self.follow` source watched before it attached throws its `not_ready` at
+    once: a use before the attachment is an activation-order error, not a failure to wait through.
+  - **What a UI shows meanwhile:** a UI binding (`useWatch`, `watchStore`, `TuiScope.watch`) keeps its watch while its
+    component is mounted (D5) and shows the member once it heals. While it waits its snapshot is `undefined`: only a
+    read of the member shows its failure (it throws it); `ref.state` is the object's state, `live` in these cases. A
+    watch pushes no failure during the wait, since it starts at a value (`WatchHandle.value` is `T`). Reading `.value`
+    follows nothing: it throws `not_ready` or the failure. A UI that distinguishes these two can ask to read again:
+    `watchStore(member).subscribe(changed, onFirstFailure)` tells `onFirstFailure` once per subscription if the JSON
+    source fails before its first value, even if already failed. The waiting subscriber schedules that notification
+    outside the batch, only if still subscribed and still failed without a value at delivery. No extra follow, no
+    change to `changed`, `useWatch` or the watch itself. A writable's or a registry value's
+    store follows it without a watch (decision "Registries drop what a reload retired"): notified in a microtask
+    after the batches that gave its followers a call (those before it runs fold into one notification: the store
+    reads the latest), and once more when the source ends; attached also while the registry has no value (so a store
+    subscribed after it lost its value sees the recovery), keeping no value: the snapshot reads the source
+    (`undefined` once the value is lost), so a retired registry value is held by no store. Stopped, aborted or ended,
+    the subscription keeps nothing, its returned stop included.
+  - **Native sources reject:** a `NativeWatchable`'s `watch` (a writable, a registry value) with a failure and no last
+    value (a registry whose first `compose` threw) rejects with the failure (the owner's decision). A native has no
+    followed member behind it that a watch's follow would make run, and a registry's readers wait for a usable value
+    through `host.registry` (as `useRegistry` does) before they watch.
+  - **The direct keyed opens reject too:** `ref.member.watch(key, ctx)` and `ref.member.at(key).watch(ctx)` open the
+    key's source at once (`openWatch`) and reject when it has nothing to start at, as document handles do. A key is
+    loaded before it is watched, but an older reader's key is read through a version mapping, which can fail with no
+    last value; the same key re-exposed as a member is a member and waits.
 - **Activation computes the derives** whose sources have values; one over a followed member nobody follows yet
   (`none`) computes once that member has a value.
 
@@ -2917,9 +3077,17 @@ type NativeWatchCall<T> = { kind: "value"; value: T } | { kind: "failed"; error:
 - **Failures are calls, watches end only for good (owner, 2026-10-27):** a source that fails and can recover (a
   derive whose compute throws, a replica member a hold lists as failed, a member a new binding lacks, a registry whose
   `compose` throws, slice 8) gives its watches one `{ kind: "failed", error }` call and keeps them open; its next good
-  value arrives as `[["r", value]]` (folded with the failure for a busy listener). A failed derive recomputes on every
-  later change of its sources and on a re-bind (self-healing). A watch ends only when nothing can come back: its owner
-  ended (`ended`), `stop()` or a cancelled context, a throwing listener (`listener_error`), `storage_failed`. `self.on`
+  value arrives as `[["r", value]]` (folded with the failure for a busy listener). **A native source that loses its
+  value** after its followers had one (a registry whose provider went, or whose last good composition was retired,
+  §17) gives them one `failed` call, also after a failure that kept a last good value, never to a follower that never
+  had one and not again while it has none; its next value is delivered whatever its identity. A native watch's
+  `value` still keeps the last value it was given (its type is `T`): a follower that must keep nothing (a UI store)
+  follows without a watch (below, "What a UI shows meanwhile"). A failed derive recomputes on every
+  later change of its sources and on a re-bind (self-healing). Nor does a recoverable failure reject a JSON source's
+  `watch`: one asked for before the source's first value waits for it (section 11, "A source with nothing to start a
+  watch at", which also says why natives and the direct keyed opens reject). A watch ends only when nothing can come
+  back: its owner ended (`ended`), `stop()` or a cancelled context, a throwing listener (`listener_error`),
+  `storage_failed`. `self.on`
   handlers are not called for failures: a routine waits for the next good value (the failure is reported where it
   happens: the derive's owner reports `derive_failed { object, member?, error }` once per failure episode, the first
   failure after a value or after creation, not for a derive failing only because a source failed). `ref.state` stays
@@ -3128,6 +3296,20 @@ self.onLive(async (ctx) => {                                    // set up, wait 
   reported and called again with the current value after a backoff (1 s doubling to 60 s;
   a change during the backoff calls at once; success resets it). The source ending (a released reference, its object's
   end) ends the routine without a report; a retired document does not end it (the call has `retired: true`).
+- **A source with no value yet** (ERNDL-1851): a source failed before its first value, or with none until something
+  follows it (a reference's `listOf` or `whileFollowed` member, a derive over one: section 11), is waited for, as
+  `watch` waits (`openWhenValued`, section 11), and its first value is the first call (a failure before it calls
+  nothing). The routine follows the source before anything watches it, until its watch follows it, for cost: a derive
+  over several followed members, followed first, follows them one by one with nothing watching it and computes once;
+  were a waiting watch its first follower, each member's arrival would recompute it, reading every member up to the
+  next one without a value (n members: about n²/2 reads at start). It asks the source in the turn it started following
+  it, so a value the follow gave at once (a member over a document of this host) is where its watch opens; otherwise
+  it takes its watch in the turn the wait found a value (or a failure after one: the watch then opens at the failure
+  and its first call waits for the next value), before anything else can change it. A source that ended (before the
+  routine started, or while it waited) ends it at once and quietly: a watch would reject with the end, or open at the
+  value an ended reference keeps (section 7), and a call with that value would act on a source that is gone. An `on`
+  over a member of a reference released before the routine started is reported, though: the reference throws its end
+  where the routine takes its source (section 7).
 - **`onLive(fn)`:** called once when the object goes live. Returning ends it until the next reload or activation;
   throwing is reported and restarts it after the same backoff (reset after a run of at least a minute); an abort is
   no error.
@@ -3320,7 +3502,7 @@ export default defineFacet((host, self) => {         // `self` (contributions) a
   as remote objects are: valid for the host's life, in factories too; ERNDL-1320); no natives, no documents (C16
   accepted), no routines, no jobs. Everything a plugin does at runtime is done through objects: shared or persisted
   state and standing behaviour live in a `local` store object with empty params (host lifetime, its own failure domain;
-  its dependents park while it is failed and go on when it recovers), as p2 does (its 63 facets take only `host`). A
+  its dependents park while it is failed and go on when it recovers). A
   facet cannot fail after `load`.
 - `host.serve(Type, factory, { linger?, accepts?, admit? })` (`admit`: §6, "Admission"): `linger` (milliseconds, 0
   by default; slice 3b) keeps a live object with
@@ -3342,6 +3524,7 @@ host.serve(Http, {                                             // the defining p
 });
 self.contribute(Http, { routes: { … }, wraps: [ … ] });
 const router = self.registry(Http);           // a declared dependency; read router.value at use (await host.registry(Http, ctx) outside objects)
+host.usableRegistry(Http)?.value;             // outside objects, synchronously: the value if usable now, else undefined
 ```
 
 - Each contributor (a facet or an object) contributes **at most one value per registry**; the table is an immutable,
@@ -3356,13 +3539,30 @@ const router = self.registry(Http);           // a declared dependency; read rou
   first by plugin name wins) and reports conflicts through `report` (owner notices and telemetry events); readers get
   a plain value and never handle conflicts. If `compose` throws, the failure is reported and its
   watches get a `failed` call, while `.value` keeps the last good composition (slice 8), **but only while every
-  contribution it was built from is still in the table** (dependency model decision 5, slice 7a): when one leaves (its
-  contributor ended, failed or restarted), the last good value is dropped and `.value` throws until `compose`
-  succeeds, so it never hands out a native whose contributor ended; only before any good composition, or after such a
-  drop, do readers get the error. Work that started earlier keeps the value it read (a pinned Durable phase keeps
-  its old table). Helpers: `keyedEntries(table, entriesOf, report)` (a map, the first by plugin name wins, a duplicate
-  reported), `orderedEntries(table, itemsOf, orderOf?)`; both keep each item's plugin (named so beside the contracts'
-  `keyed`, slice 8 build).
+  contribution it was built from is still in the table and its provider still serves** (dependency model decision 5,
+  slice 7a; decision "Registries drop what a reload retired"): when one leaves (its contributor ended, failed or
+  restarted), the last good value is dropped and `.value` throws until `compose` succeeds, so it never hands out a
+  native whose contributor ended; only before any good composition, or after such a drop, do readers get the error.
+  Work that started earlier keeps the value it read (a pinned Durable phase keeps its old table). Helpers:
+  `keyedEntries(table, entriesOf, report)` (a map, the first by plugin name wins, a duplicate reported),
+  `orderedEntries(table, itemsOf, orderOf?)`; both keep each item's plugin (named so beside the contracts' `keyed`,
+  slice 8 build).
+- **What a registry derived from an input goes in the batch where the input leaves** (decision "Registries drop what a
+  reload retired"), never at a later read, so a reload's retired code is kept by nothing nobody reads again. Each table
+  built records its inputs: the provider it was built for, its entries' contributions, and the inputs of the tables its
+  registry-value entries were read from (flattened, so one test answers at every depth). What is derived from a table
+  keeps that table: the composition, the failure composed from it, an older reader's mapping and mapping failure, and
+  another registry's entry made of the value. A contribution leaving, or a provider replaced or removed, retires
+  everything derived from a table that used it, here and along the registries its values were contributed to (each
+  walked once, so a ring ends), also what was derived before the latest composition left the input out. **A newly
+  installed provider retires its predecessor's computed values at any version** (composition, mappings, adaptations):
+  the new code's first failing `compose` or mapping has no fallback to retired code (its readers wait or fail as before
+  a first composition); a staging that failed keeps the old provider, which still serves. Nothing composes eagerly: a
+  registry that dropped something is left dirty and composes at its next read or delivery, and a dynamic write (a
+  writable set) retires nothing. A table that did not use the input keeps its value and last good composition (a
+  contribution left out of it leaving changes nothing). A stored failure is kept as its stack text (no live frames) and
+  goes with its inputs; its report stays once per episode, and waiters are told it once more after an input left though
+  it reads the same, so no wait keeps an error of retired code.
 - **Who contributes (R21):** only facets and host-lifetime objects (`local`, empty params); their factory's `self` has `contribute`, a
   referenced object's `self` does not (a type error). Reading a registry's composed value stays open to every object.
 - **A contribution is in the table exactly while its contributor is live:** a facet's while its plugin is loaded; an
@@ -3371,11 +3571,12 @@ const router = self.registry(Http);           // a declared dependency; read rou
 - **One authoritative declaration (Q8):** only the facet of the plugin that defines a registry declares it to the host
   (`compose`, version, `accepts`); other plugins' tokens only identify it by name and types (contribute and read,
   never bring their own `compose`). A reload of the defining plugin replaces the declaration atomically (`serve`
-  replaces; a removed defining plugin's provider goes, its readers wait `not_served`) and the table
-  recomposes. Without a declaration (the defining plugin is not loaded) the registry has no composed value: readers
-  wait `failed { waiting }` (`unavailable/undeclared`), like a request for a type nobody serves, reported
-  `unbound_long` after 5 s (§3); contributions wait in the table, and the registry is reported `registry_undeclared
-  { registry, plugins }` at the publication (decision "Mistakes that wait are reported at once" (b)).
+  replaces; a removed defining plugin's provider goes, its readers wait `not_served`), what the old provider computed
+  goes (above), and the table recomposes. Without a declaration (the defining plugin is not loaded) the registry has
+  no composed value: readers wait `failed { waiting }` (`unavailable/undeclared`), like a request for a type nobody
+  serves, reported `unbound_long` after 5 s (§3); contributions wait in the table, and the registry is reported
+  `registry_undeclared { registry, plugins }` at the publication (decision "Mistakes that wait are reported at once"
+  (b)).
 - **Versions (Q8, the owner-adapter pattern):** a contribution carries the registry version its plugin was built
   against; older ones are adapted with the defining facet's pure `accepts` when the table is built. A contribution
   without a matching version or adapter (older without adapter, or newer) is left out of the table and reported (an
@@ -3391,10 +3592,11 @@ const router = self.registry(Http);           // a declared dependency; read rou
   (composed; mapped by `accepts[old].value` for an older reader), otherwise it shows `failed { waiting }` naming the
   registry (`not_served`: `unavailable/undeclared`; `version`: a reader newer than the provider or without a mapping,
   `contract_mismatch`; `compose`: a first `compose` or the mapping threw; `loading` before the publication), woken at
-  every change of whether the value is usable; `host.registry` waits the same way up to its `readyTimeout`;
+  every change of whether the value is usable; `host.registry` waits the same way up to its `readyTimeout`, and
+  `host.usableRegistry` answers synchronously by the same predicate (the value while usable, else `undefined`);
   contributions never fail a registry (a failed one is left out and reported); a throwing `compose` keeps the last
-  good composition (above); `retryOn` retries on value calls only; `host.root(fn, context, { principal? })` seals its
-  context at settle, abort and `host.close`.
+  good composition while its provider serves (above); `retryOn` retries on value calls only; `host.root(fn, context,
+  { principal? })` seals its context at settle, abort and `host.close`.
 - **Registries may carry natives.** An entry lives exactly as long as its contributor; consumers look up at each use
   or follow the composed value and keep nothing from an entry beyond a use.
 - **Contributions that change (owner, 2026-10-19; W4):** registries are host-local, so contributions are usually
@@ -3416,9 +3618,12 @@ const router = self.registry(Http);           // a declared dependency; read rou
   Tools, sections, hooks, wraps and tasks reach the harness as one Durable `Extension` per plugin contributed to
   p3's core registry; `compose` builds Durable's registry snapshot (Durable applies selection and wraps, and pins a
   snapshot per task phase). Skills and other lists work the same way.
-- **A contribution may be another registry's value** (it is followed: its change recomposes). A ring of registries
-  reading each other is caught when one composes (audit A2): a registry read while it composes throws `invalid/cycle`,
-  the contribution that read it is left out and reported `contribution_failed`, the rest of the registry works.
+- **A contribution may be another registry's value** (it is followed: its change recomposes). The entry made of it keeps
+  the table that value was derived from; when an input of that table leaves (above), the entry goes, and with it what
+  this registry built from it, along such edges as far as they reach; each registry is walked once, so a ring ends. A
+  ring of registries reading each other is caught when one composes (audit A2): a registry read while it composes throws
+  `invalid/cycle`, the contribution that read it is left out and reported `contribution_failed`, the rest of the
+  registry works.
 - **Removing a contribution:** there is no remove call (`contribute` is declarative, in the factory). An entry leaves
   the table when its contributor ends, or after a reload whose new code no longer contributes. A live contributor that
   has nothing to offer for now sets its readable to the registry's empty value (an extension without tools, empty
@@ -3521,7 +3726,7 @@ step; state re-holds by itself and `last` keeps steps from being lost or repeate
 
 ### The Questions service
 
-Another pattern (`apps/p2/docs/questions.md`): a shared store with per-principal views (asker: `ask`; viewer: `open`,
+Another pattern: a shared store with per-principal views (asker: `ask`; viewer: `open`,
 `answer`), typed questions (`text`, `select`, `confirm`), policies over a live audience (`first`, `quorum`, `all`),
 reattachment by `key`, deadlines, authorization per question, secrets redacted. Fits tool approval and a question the
 agent asks everyone present. Its store must live in an object (it predates "natives only in objects").
@@ -3556,7 +3761,7 @@ type ReloadReport = {
   readonly failed: readonly { readonly plugin: string; readonly error: unknown }[];   // new code failed: old code kept, an added one left out
   readonly objects: readonly ({ readonly object: string } & (
     | { readonly kind: "restarted" } | { readonly kind: "ended" } | { readonly kind: "retried" }
-    | { readonly kind: "parked"; readonly cause: FailureCause }))[];
+    | { readonly kind: "parked"; readonly cause: FailureCause }))[];   // ended: its type removed, it ended before its fate started, or its fate's start threw (removed)
 };
 ```
 
@@ -3594,7 +3799,12 @@ type ReloadReport = {
   attempt makes without effects (declared twice; persisted data outside a stable identity; contributions outside a
   host-lifetime object; a document or job at an older version, or at its version with another schema), and hands out
   inert handles (`self.queries`, `self.liveQuery` and `self.count` among them: a recorded `exposes` makes or changes
-  no column-set binding; a column set is checked when a read opens, not by the closure rule). **An admitted type**
+  no column-set binding; a column set is checked when a read opens, not by the closure rule). A reference's handle
+  knows its followed members (the list rule's), its ordered members (a list's) and the names its `queries` members
+  declare (a reader's); a list, a live query or a count takes only such a named query or one of the object's own
+  (`self.queries`), so one given anything else (the reference itself, a `queries` member without its name, a name
+  not declared, a method, a state, keyed, ordered or followed member, a table) is refused in staging as an attempt
+  refuses it, and `self.query` given a named query too. **An admitted type**
   (slice 14 §2.5): its new `admit` runs against a recording `self` of what an admission declares with; its new
   factory is rehearsed with the object's current admitted value only when that value was decided under an
   `admission` schema of the new one's fingerprint. Otherwise (another fingerprint; an object denied, parked or
@@ -3604,12 +3814,34 @@ type ReloadReport = {
 - **The commit** (one batch): the served types become the staged ones (an unchanged plugin's entries stay as they
   are); a removed plugin's registry provider goes (its readers wait `not_served`), a reloaded one's replaces the old
   (`RegistryRecord.serve` replaces), the reloaded plugins' facet contributions are replaced by plugin (object
-  contributions follow their objects), every changed registry composes once; a removed type's presence list goes.
+  contributions follow their objects), every registry a published plugin serves composes once (what a replaced or
+  removed provider, and a leaving contribution, had derived is dropped in the batch, §17); a removed type's presence
+  list goes.
   After the batch, each object takes its fate, host-lifetime objects of new types start (no barrier), and the
-  publication wakes the requests indexed under the names the reload serves (`UnboundIndex.wake(names)`, per name),
-  refused holds of those names re-run their start.
-- **Fates** (decided in staging; objects of plugins not in the reload are untouched; decision "Reload restarts every
-  affected object; old work finishes on old code", which superseded the pure swap):
+  publication wakes the requests indexed under the names the reload serves (taken out of the index per name,
+  `UnboundIndex.take(names)`, then each woken by itself, its old wait off the clock first), refused holds of those names re-run their start. **A reload
+  never rejects halfway after its commit:** every step after the batch is contained per item, as the fates are
+  (below): the report of each undeclared registry, the start of each new host-lifetime object, the wake of each
+  request. A throw that reaches one (a fault in Chord: the app code inside, a principal key or a bind, is behind
+  Chord's own catch) goes to `onError` and the next item runs: `object_failed { broken }` for a new host-lifetime
+  object, as for a contained fate, `reload_step_failed { step, name, error }` for the others. What it touched is left
+  in a state the host goes on from: a new host-lifetime object made before the throw is removed (it may have no
+  attempt), and since nothing requests a host-lifetime object, its contributions and routines stay absent until a
+  request starts it afresh, the next reload starts it, or the process restarts; a request whose wake threw lets go of
+  any object it took and ends with the error (out of the index, it would wait for no one; a hold sends `gone` once);
+  a registry's missed report is only a missed diagnostic, and an ended request's wait leaves the clock, so it is never
+  reported `unbound_long`. Any object whose first attempt throws leaves at once (the instance made, before the caller
+  gets the fault; a throw in that removal is reported apart, never in place of it), so no object waits without an
+  attempt, however it was first asked
+  for (a restart's readiness binds a new host-lifetime object before its eager start). An `onError` may close the host
+  meanwhile: the reload then starts no further object.
+  **`load` is not contained:** a throw after its publication rejects `load` and leaves the host unloaded (`reload`
+  refuses to run), a failed start: base code closes the host and the process starts again. Nothing goes on running
+  half published, which is what the reload's containment exists for.
+- **Fates** (staging plans them: an end for an object whose type is removed, a reload with its new factory's recorded
+  requests for any other; whether that reload is a restart or a retry is decided when it starts, from where the object
+  stands then; objects of plugins not in the reload are untouched; decision "Reload restarts every affected object;
+  old work finishes on old code", which superseded the pure swap):
 
   | The object | Fate |
   | --- | --- |
@@ -3617,6 +3849,7 @@ type ReloadReport = {
   | failed, parked, activating or waiting for its backoff | **retried** on the new code (`ref.retry()`'s rule, whatever broke it); an activating attempt is sealed and its natives close `reload` |
   | live (natives or not) | **restarted** (below): its old attempt serves old work until that drained and its successor's requests are ready, bounded by the reload drain bound; then it is sealed (in-memory job runs end `aborted { reload }`, persisted ones are stopped and resumed, R3), natives close `reload`, and the successor runs its factory and activates (documents stay; eager table migrations run as at activation) |
   | a restart whose successor's recorded requests find a failure, or a retry whose new attempt waits for a dependency | **parked** (decision 4): reported with the cause; the successor activates once the dependency is there |
+  | ended before its fate started (a fate before it moved it, below) | **ended**: nothing starts; the next object of its identity starts on the new code |
 
   A restarted object gets a new instance id (an old activation chain never matches it); a retried one keeps it as
   any retry does. An admitted object restarts as any (slice 14): its successor runs the new `admit` while the old
@@ -3634,13 +3867,58 @@ type ReloadReport = {
   when the table is ready, showing `loading` meanwhile. A list's end is its object's, by the list's name:
   the successor opens the rows through it, and an end of another order or other arguments starts it again.
 - **Fates start in the plan's order**, removals first; the restarts' readiness and successors start once every fate
-  started, so the requests they bind meet the new served types only.
+  started, so the requests they bind meet the new served types only. **Each fate is decided when it starts**:
+  the fates before it may have moved its object since staging. An `end` fate that removes the source an
+  admitted object's admission reads rebuilds that object (`activating`: retried) or, while it lingers, ends it
+  (`ended`); an object that is live when its fate starts restarts, any other is retried. App code runs inside a
+  fate's start too: a routine's abort listener when a restart stops the routines, an opener's when a retry seals the
+  activating attempt, a holder's when it is told. When it ends the object (it released the last hold) or fails it,
+  the fate is taken again from where the object stands, never over it: an ended object starts nothing, and its end
+  closes what it had. Each teardown has one owner at each step (below), taken over by whatever moves the object;
+  after every step that runs app code the fate checks the object still has the attempt it acted on before it
+  replaces it or registers a teardown.
+- **Who owns the old attempt across a fate** (the drain: waiting for its calls; the close: its seal and its natives'
+  close; its references and the restart's readiness bindings: held for the successor, the *handover*):
+
+  | Step (app code it runs) | Drain | Close | References, readiness | If the app code moves the object |
+  | --- | --- | --- | --- | --- |
+  | restart: its routines stop (their abort listeners) | the live object's | the live object's | the live object's | an end or failure owns all of it, as for any live object (its end's drain waits for the running calls, then closes the natives); the fate is taken again (ended: nothing; failed: retried) |
+  | restart: drain begins (old work routes to it), successor installed, `#endOld` and the handover registered | `#endOld` (`drainCalls`, bounded by the reload drain bound; only then does its close skip the calls) | `#endOld` (seal, `close(reload)`) | the handover | none: no app code runs here |
+  | restart: holders told (their callbacks) | `#endOld` | `#endOld` | the handover | an end seals the old attempt (callers rejected), releases the readiness (so `#endOld` goes on), closes the successor (never run), and marks the handover taken; nothing starts |
+  | restart: readiness and successor start (after every fate) | `#endOld` | `#endOld` | the handover | |
+  | retry: the activating attempt is sealed (its openers' abort listeners) | the attempt's end | the moved state's: an end's teardown, or a readmission's rebuild (`close(end)`) | likewise | the fate is taken again: an attempt the rebuild made runs on the new code and is the retry; nothing is registered twice |
+  | retry: new attempt installed, close registered, holders told (their callbacks) | the close | the retry, at once (`close(reload)`, then detach): the identity's ending; an attempt in its own steps is waited for by the new one, a parked one (it opened nothing) is not | with the close for an attempt in its own steps; the handover for a parked one (after its close) | an end abandons the new attempt, which never runs; the retry's close stays |
+
+  **The handover** is released once what it belongs to ended (the old attempt's end, the parked attempt at once) and the
+  object's *current* attempt took its own requests (its factory's requests bound, or it was denied or failed, at its
+  ready timeout too), or the object ended; not at its first dependency check, which an admission parked on a loading
+  source settles before the factory bound anything. A successor replaced before it bound (a second reload while the
+  first one's old attempt still drains) passes it on to the next, so a dependency held only by the old attempt never
+  ends between them (F-a, M§3.9). An attempt abandoned before it ran settles its first check for whoever waits on it (a
+  reload's report), but takes nothing. **No identity ending waits for a handover or a successor**: an attempt waits for
+  its identity's endings before its factory, so an ending that needed an attempt to take its requests would wait for
+  itself. A handover waits for the endings, never the other way round; the endings (`#endOld`, a replaced attempt's
+  close, an end's or failure's teardown) wait only for the old attempt's own drain and natives, bounded (the reload
+  drain bound, `closeTimeout`), and for its admitted store commits to settle, which no host timeout bounds but which
+  wait for no successor or handover either.
+- **One fate never stops another:** a throw that reaches a fate's start or a restart's successor start is a fault in
+  Chord (no factory or setup runs there, and the app code that does is behind Chord's own catch), and the commit
+  stands; a restart that began has closed its gate to new calls, so a throw that skipped the successors after it would
+  hold their calls until the process restarts. Each step is contained: the throw is reported to `onError`
+  (`object_failed`, `broken`) and the fate reported `ended`; a restarted or retried object is removed (its holders
+  wait and bind the next object of its identity on the new code at the commit's wake), while an end fate's removal,
+  the step that threw, is not run again; every other fate starts, every restart that began gets its successor. What
+  the throw left half done on that object is not undone, and a throw in its removal is reported too: the guarantee is
+  the other fates and their successors, not a clean failing object. A readiness released before it started (its
+  object ended first) waits for nothing, so the old attempt's end goes on at once.
 - **Old work** (decision "Reload restarts every affected object; old work finishes on old code", rule 2): the calls
   running on an object at the commit and every call they cause. On one host they are found through `ctx`: a method's
   `ctx` is a node of its call chain (the attempt it runs on, then the chain of the call that made it), so a call,
   `ctx.get` or root scope given the method's `ctx` (`withoutAbortSignal(ctx)` for a root) is old work while any
-  attempt in its chain drains for a restart. The host counts its draining attempts and the old calls it runs for
-  other hosts, so outside reloads no chain is walked. Across hosts a consumer marks such a call `old` (§22); a
+  attempt in its chain drains for a restart. An object old work creates runs its first activation as that work (its
+  opener's calls, a root given its opener's context, bind the open old attempts as the work's own calls do); its later
+  work is its own (section 6, "What an object keeps of its creator"). The host counts its draining attempts and the old
+  calls it runs for other hosts, so outside reloads no chain is walked. Across hosts a consumer marks such a call `old` (§22); a
   provider honours the mark only from a trusted link and runs the call as old work, counted while it runs; a relay
   drops it from a link that is not trusted (a page cannot claim old work).
 - **Old work runs on old attempts:** a call of old work on an object whose old attempt is open runs there, with its
@@ -3658,8 +3936,7 @@ type ReloadReport = {
   version skew (`contract_mismatch` or `unavailable/version` from a remote provider, kept on `waiting` causes along a
   chain; it heals when that host's reload lands). Registry requests are not waited for (the old attempt's
   contributions keep them). All of it is bounded by the **reload drain bound** `reloadDrainTimeout` (a host option,
-  default 5 s, at most `closeTimeout`; the app kit passes `timeouts.reloadDrainTimeout` to the server and every
-  worker): a method still running then is cut `released` and reported `drain_timeout`; long work belongs in jobs.
+  default 5 s, at most `closeTimeout`; an app gives the server's and every worker's host the same): a method still running then is cut `released` and reported `drain_timeout`; long work belongs in jobs.
   Only after the seal does the successor's factory run, so no new declaration meets old work: old work writes the
   documents and tables at their old versions, and the successor migrates what it wrote. The readiness bindings and
   the old attempt's references are released only once the successor's own requests bound (a dependency held only by
@@ -3708,6 +3985,31 @@ type ReloadReport = {
   `chord/react`, `scope.pageState(key, initial)` on a `TuiScope`, one store per host), any same-host value, never on
   the wire, untouched by reloads and gone with the page (a page reload, a terminal's new base bundle). Rejected: React
   Fast Refresh (a Babel or SWC transform in every web build, fragile when hooks change).
+  **A retired generation's code is let go** (decision "Retired generations collected after a client reload"): one
+  closure of a replaced plugin script keeps that script's whole module scope, so nothing the client keeps may hold one
+  past the apply. The client takes the scripts its page started with out of the bootstrap once (`chordPage.queued`
+  emptied, no copy kept in its options, loop or updates; a static client keeps none) and keeps a plugin's script only
+  while it runs. Its host's **reload state** is page state (`reloadState(host)`, key `chord.reloads`: `{ revision,
+  applying }`): the revision moves when the client starts applying a set and again once the reload settled, `applying`
+  in between; apps read and follow it (`read`, `subscribe`; an app's held references, p4's, drain at each move); only
+  the client moves it (`applying(host, apply)` from `chord/surfaces`, also for tests that reload a page host themselves).
+  React keeps a component's previous render (its alternate fiber: hook state, effects, the children it removed) until
+  the component rendered twice more, so a reader holding a replaced registry value or language keeps the old code: each
+  Chord reader (`useWatch`, `useRegistry`, `useMessages`, `usePageState`; an app's own through `useSettled(value)`,
+  given the stable snapshot, never a wrapper made per render) that commits a new value (by `Object.is`, as React
+  compares snapshots) while an apply is under way, or first after one ended, renders itself twice more, each time in a
+  commit of its own, driven by its own passive effect (no timers, nothing global; a render that never committed and
+  StrictMode's second run change nothing; a reader moved to another host starts over). A value change outside applies
+  costs nothing more. `t` and `t.render` read the host's language at each call (`t.reading`), so a translator kept past
+  a change (a mount's callback) keeps no `Language`. **Not covered:** a reader's change after the apply ended that a
+  restarted object's successor brings (its contributions replace the old attempt's once it is live) settles only when it
+  is that reader's first change since the apply; after an unrelated change of the same reader, the previous value stays
+  in its alternate until it renders twice more. Its sibling: UI the old attempt still contributes after the reload
+  resolved (until its successor is live) is drawn from the retired generation and can take references then, after the
+  apply's last move; an app's linger keeps those as long as it keeps any released reference (p4's held store: at most 30
+  s), then lets go: bounded, no growth. A memoized subtree is the app's: what it renders of another plugin is resolved
+  by id inside a component that reads it, not kept in props; a component under React's `<Activity mode="hidden">` runs
+  no effects, so it settles when shown.
 - **No factory trial, no migrate dry run, no consumer contract check during staging:** staging records declarations;
   incompatible consumers wait at bind (`failed { waiting }`, `contract_mismatch`); a reference joining a held remote
   object (§7) is not checked against the provider's new contract while the old attempt still serves its hold. The
@@ -3767,10 +4069,10 @@ worker (the reload suite), not only by unit tests. "The page" is any client over
 | pure code (no natives) on the server or a worker (a restart) | `live` with the last values (and what the old code still commits) while the old code drains, up to `reloadDrainTimeout`; then `loading` briefly; then a fresh snapshot from the new code | running calls, and the calls they cause on any host, finish on the old code (up to `reloadDrainTimeout`, then `released`); calls arriving meanwhile wait (the provider host's `readyTimeout`) and run on the new code; never `not_ready` | documents and tables unchanged; `self.writable` values start over; in-memory job runs end `aborted { reload }`, their `finish` on the new code |
 | code holding natives (a restart) | as pure code; the old code's natives close (`reload`) at the seal, the new code's open before the fresh snapshot | as pure code | as pure code; natives reopened |
 | a contract change the new code still `accepts` | the old page keeps working through the mapping | answered through the mapping | unchanged |
-| code that serves an admission source (slice 14) | nothing while the source only reloads (the last decision is kept); a successor that fails or parks, or a contract the readers' version does not fit, seals the objects that read it until it heals | rejected `unavailable` on a seal | unchanged |
+| code that serves an admission source (slice 14) | nothing while the source only reloads (the last decision is kept); a successor that fails or parks, or a contract the readers' version does not fit, seals the objects that read it until it heals | rejected `unavailable` on a seal, except a call that committed (§6, "A call that committed answers") | unchanged |
 | a contract change not accepted, or a type removed | the reference waits with its last values (`failed { waiting }`) until the page's code updates or the type returns | calls fail at once with the cause (`contract_mismatch`, `unavailable` not served; §7) | unchanged |
 | a web or terminal plugin | the other plugins untouched, scroll kept; the reloaded plugin's components remount; a page fetches the plugin's new stylesheet inactive before the reload (beside its old one, at most 10 s), applies it with the new code and retires the old one a frame after the reload (a plugin whose new script failed keeps its old stylesheet with its old code, the new one never applied); a remounted reference is live at once if it joins an already live eligible remote object (§7), otherwise it sees that object's loading or failure, or makes a fresh hold; limitation: UI an object contributes stays until its successor is live and can show unstyled during that restart | the reloaded plugin's calls as above | component state starts over; `usePageState`/`scope.pageState` survive |
-| base code (the app's client and worker entries, Chord, React) | applied by restarting the server: an apply answers "restart needed" with the changed files (the kit's `applyChanges`, `restartNeeded`) and rebuilds nothing (the kit builds the base bundles and each worker kind's worker base right after the server listens; no reload applies them, and a worker forked meanwhile runs the server's boot code); the page reconnects to a new base and reloads (the terminal restarts its sandbox): the only case losing what is on screen | calls in flight end with the link | page state lost; in-memory server and worker state lost; stores unchanged |
+| base code (the app's client and worker entries, Chord, React) | applied by restarting the server: an apply answers "restart needed" with the changed files (`Plugins.apply`'s `restartNeeded`) and rebuilds nothing (no reload applies a base bundle); the page reconnects to a new base and reloads (the terminal restarts its sandbox): the only case losing what is on screen | calls in flight end with the link | page state lost; in-memory server and worker state lost; stores unchanged |
 
 Order: the server, then every running worker by the same rules, then the clients' scripts.
 
@@ -3788,152 +4090,319 @@ Order: the server, then every running worker by the same rules, then the clients
   the folders its `chord.plugins` lists (a glob following links inside it), or, without the list, one plugin whose facet
   files are at its top or in `src/`; no `package.json` per plugin. Chord names a plugin by its folder's path inside its
   root (`notes`, `acme-suite/polls`): builds, marks, reload reports and installs know it by that; found by directory
-  listing (no source parsing; the first root wins a path). How plugins name what they declare is the app's (p4:
+  listing (no source parsing; the first root wins a path, of roots in one stack the more specific one: "Discovery"
+  below). How plugins name what they declare is the app's (p4:
   `plugin("<name>")`); dependencies between plugins resolve by contract name at runtime. A plugin carries the contracts
   it was written against (decision "Contracts come from where the plugin's code came from"): plugins of one root import
   each other's files by relative path (copied into the importer's script); others take contracts as an npm dependency at
   a fixed version (built in slice 12, which removed slice 10's imports by plugin name).
+- **Selecting plugin folders:** `{ path, only: ["notes", "suite/polls"] }` discovers just those folders, by exact plugin
+  name in that root. Without `only` discovery takes everything as above; `only: []` takes nothing. A name that isn't a
+  plugin folder (a single-file plugin too) is a discovery problem. Other folders give neither a plugin nor a problem,
+  even in a required root. The roots' merge rules apply among the selected plugins (the first root, or the more specific
+  root of a stack); a folder left out holds no name and claims none in its stack (a broken repository's claim covers
+  only the selected names in it; a repository visited for a selected name is checked as a whole: an invalid or empty
+  listing, or no plugin, is its problem and claims those names). A root that is one repository is visited only for a
+  selection with names: with `only: []` its listing isn't read, so even a broken one reports nothing; a selection
+  visiting a broken one reports the root's problem, which claims the selected names and is fatal only in a required
+  root. Selection changes neither the root nor what its plugins may import. The watcher still scans the tree, but
+  entries in folders `only` leaves out don't raise `set` or mark a plugin just for being there. A file copied from one
+  by a running facet (by relative path or through the app's API) still counts: an edit of it or a change to its
+  directory's listing dirties its readers.
 - **Loader D:** one esbuild script per facet (its own files, copied files of other plugins, its npm `dependencies`
-  inlined; host packages, `chord.external` packages and Node builtins external, passed in at evaluation); each facet
+  inlined; host packages, `chord.external` packages and Node builtins external, passed in at evaluation; where the
+  app gives its host packages' names (`hostExports`, read where its hosts load them), an ES import of a host package
+  that is an ES module goes through a stub re-exporting them, so an import of a name it lacks fails the build, naming
+  the file and the name: decision "A plugin's import of a name its host package lacks fails the build"); each facet
   kind is defined once, `kinds: { <kind>: { platform: "node" | "browser", hostPackages } }` (slice 11); evaluated with
-  `vm.Script` under a stable filename per (plugin, kind, digest); no module map: old generations are reclaimed by the
-  GC; V8's compilation cache turned off when the component is created. `pluginFile(path)` resolves a file of the calling
-  facet's own plugin, so a facet is bound to its plugin's directory: the runtime that loads shipped scripts on a host
-  (`createPluginRuntime`, a worker's) keeps a loaded facet at a reload only when the plugin's script has the same digest
-  and comes from the same directory (`plugin.dir`; decision "A facet is bound to its plugin's directory"): the same
-  script shipped from another root (the root that won the plugin's path lost its copy) is evaluated again, a changed
-  plugin, so `pluginFile` names the new directory. The content digest stays the script's own (no checkout path in it).
-  The runtime reports what the host runs, `runs(host)`: each loaded plugin's script digest and directory as of its last
-  settled load or reload, never a reload still pending (§23, decision "A worker says what it runs"). A plugin's
-  dependencies are those of the nearest `package.json` at or above its facet files inside its repository, installed
-  once at its install top
+  `vm.Script` under a stable filename per (plugin, kind, digest); no module map: old generations are reclaimed by the GC
+  once nothing holds a closure of theirs (a page's: "UI on client hosts", §21); V8's compilation cache turned off when
+  the component is created; with the app's code cache (`codeCache`, a `CodeCache` over a directory), a facet compiles
+  from its compiled code kept there by the plugin, the kind and the digest (decision "A facet's compiled code kept on
+  disk"). `pluginFile(path)` resolves a file of the calling facet's own plugin, so a facet is bound to
+  its plugin's directory: the runtime that loads shipped scripts on a host (`createPluginRuntime`, a worker's) keeps a
+  loaded facet at a reload only when the plugin's script has the same digest and comes from the same directory
+  (`plugin.dir`; decision "A facet is bound to its plugin's directory"): the same script shipped from another root (the
+  root that won the plugin's path lost its copy) is evaluated again, a changed plugin, so `pluginFile` names the new
+  directory. The content digest stays the script's own (no checkout path in it). The runtime reports what the host runs,
+  `runs(host)`: each loaded plugin's script digest and directory as of its last settled load or reload, never a reload
+  still pending (§23, decision "A worker says what it runs"). A plugin's dependencies are those of the nearest
+  `package.json` at or above its facet files inside its repository, installed once at its install top
   (`installDependencies`, as coding-agent does: `--omit=dev --legacy-peer-deps --ignore-scripts`; the install top is the
   workspace top listing that `package.json`, matched as npm matches `workspaces`, else its own folder), so plugins
   sharing a `package.json` share one install. What is installed for a plugin is its package's hash (its bytes, with its
   install top's when that is another file): every discovery compares it, so other bytes (a first `package.json` too) ask
   for an install without an event, and an install counts the bytes its own discovery read, a later edit asking again; an
-  install rebuilds every facet whose build bundled a package from that top. esbuild is an optional peer dependency.
-- **The reload loop:** a watcher marks plugins dirty from the files each facet used (a copied contract dirties every
-  user; "Builds staying current" below; a plugin whose build fails stays dirty until an apply ships a successful build)
-  and names changes of base code (the app restarts its hosts): `base` is content-compared (p3 step 0a), the files, in
-  order (empty when none), that differ from the bytes a running base artifact read (each base bundle hashes what its
-  loader hands esbuild; the server's own code is recorded after the start by bundling its entry, nothing written or
-  run), are gone, or are source files new in a base directory (ones the start's inventory lacks, whatever a base
-  bundle's record names), each named once; compared once when its watch starts, at each event and at each sweep (reads
-  of one path in order, the latest deciding), so a rewrite with the same bytes or a change and its revert leave no mark.
-  The list is kept from those comparisons and never sweeps on its own (ERNDL-1315): following the marks reads nothing, a
-  page shows "restart needed" with the files live, and a revert whose event was lost stays named until the next sweep
-  (an apply's, `changedBase`'s). It is one array, kept until a comparison makes a file enter or leave it: a change of
-  plugin marks only publishes marks with the same `base`, and a comparison that leaves the list as it was publishes
-  nothing, also one that changes only why a file is named (new in a base directory, and now also differing from a
-  record). The identity holds on the watcher's host; a follower over a link gets a new array with every frame. **Every
-  save before an apply counts**: events are not relied on alone (one may not be delivered yet when the apply starts, a
-  watch may have failed, an event may be lost), and no timestamp is trusted either. The watcher keeps what each reader
-  read of every file it tracks: each file a build used (each reader's hash: every facet that read it; a reader's hash
-  goes with that reader, a file with its last), the recorded base files (each record's hash), and what it last saw of
-  each directory of its trees: missing, not listed yet (no descriptor to list it), or listed (its identity, inode and
-  birth time, and its entries with their kind, a link entry with its target (`readlink`: a link unlinked and made again
-  elsewhere, which may reuse its inode, is another); a directory is never listed through a link: a link where a tracked
-  directory was is that directory gone); a tree's own directory stays tracked while it is missing, so it is seen coming
-  back. Nothing under `node_modules` or `.git` is tracked, listed or read: a build's files there (a plugin linked into
-  `node_modules`), base paths given there, and those directories in a tree; a dependency changes by an install. A root
-  is installed only when the app marks it (`{ path, installed: true }`: shipped with the app, changed only by an
-  upgrade, which restarts); Chord infers nothing from a path, and every other root is source. Installed is the app's
-  flag; the packaged app (ERNDL-732 Desktop app, installer and code signing) passes it for its shipped root. An
-  installed root's plugins are never tracked, as they are never watched. What discovery reads (`package.json` files, a
-  package's `chord.plugins`, a checkout's folders, a root's links) is not tracked at all: every build (an apply's, a
-  reload's) runs discovery again in full over the roots but the installed ones (each listed once, its first complete
-  listing kept) and takes its result: whatever discovery would find, a build finds, for any layout. A plugin that builds
-  otherwise now is built again with its new record: its files moved, or another root wins it with the same files (its
-  import rules and `load`'s requiredness are that root's; what its facets hold for the sweeps follows the root); a
-  directory plugin whose `package.json` has other bytes asks for an install (every plugin using that `package.json`),
-  and one that became a single-file plugin loses its install mark (it has no manifest to install from). Discovery
-  follows the sweep's rules: each of its calls takes a descriptor of the watcher's limiter under the build's context and
-  the component's close (no call starts after the close, and a caller waiting for the discovery stops at once); a call
-  that finds no descriptor is no answer, never a missing entry or an invalid manifest: the root it was listing keeps its
-  last complete listing whole (its path goes into the `compare_failed` report) and the plugin-set mark (`set`) stays
-  until a discovery reads every root (the change it stands for may be in that root), and a discovery of a root with no
-  complete listing yet fails (the next use tries again); a facet file gone since a kept listing fails its build, the
-  plugin keeping its loaded facet. First uses at once share one first discovery. It costs about 2 ms per build for p3's
-  plugin root (19 plugins), 4 ms for p2's built-in root (48), 8 ms for a root of 100 plugins (`benchmarks.md`). An apply
-  (`Plugins.apply`) first reads and hashes every tracked file (in 64 KiB steps, so the event loop turns between steps of
-  a large file) and lists every tracked directory, one read per path (about 21 µs per file: an apply over the page's 251
-  base files and 20 plugins about 9 ms, their discovery again included, 3,000 files about 62 ms; a large file about 0.7
-  ms per MiB, its longest event-loop turn about 0.06 ms; about 100 B kept per tracked file of a build; `benchmarks.md`),
-  and marks what changed as its event would have: a directory's entries that came, went, are another kind (a file now a
-  directory) or another link, a directory gone or replaced, a file whose bytes are not the ones one of its readers got
-  (a same-bytes save rebuilds nothing; a reader still on older bytes is rebuilt whatever another reader read since, also
-  one whose file was saved during its build after the build read it). A base file's read is its comparison, both ways (a
-  revert clears its mark), also for a file a plugin reads; every known base file is compared, an addition too (removed
-  again, it is no longer new). A directory new to the watcher (appeared, replaced, or found in a listing) is listed in
-  the same sweep through the same limiter, recursively, and tracked with that listing, the one that named its files to
-  compare: a file saved there after it is new to the next sweep; one gone before it could be listed (a new one, or a
-  tracked one its own listing finds gone while its parent's names it) is left out of its parent's listing, so one made
-  there later is new (nothing is kept for it; a file or link of that name stays). What a sweep saw becomes what was last
-  seen only after its changes were marked: an aborted or closed sweep marks, tracks and consumes nothing, and a query
-  beside a sweep that has not marked yet sees the change too. Reads go through one limiter per watcher, at most 8 open
-  at once (reads run on libuv's threadpool, 4 threads by default: more in flight adds no throughput while each holds a
-  descriptor; every path is still read, 8 at a time; a read still waiting when the apply's context or the watcher ends
-  is dropped, one admitted after it starts nothing, one under way stops at its next step, a listing starts no step after
-  it; a file's read ends at a read of nothing, or at a short read once the size `fstat` gave is in: a small file in one
-  read, a partial read reads on), each opened without blocking and checked to be a regular file on its descriptor (a
-  pipe put where a file was differs, also one whose read ends at once). A read that finds nothing there or something
-  that cannot be what ran differs; one that finds no descriptor (the process is out of them elsewhere) is no answer: the
-  path keeps its marks, is read again at the next sweep (a new base file too) or event; a directory new to the watcher
-  that could not be listed is tracked unlisted and listed by the next sweep (never taken for an empty one); every such
-  path of a sweep is reported in one report (`PluginsError` `compare_failed`). `changedBase(context)` sweeps the base
-  paths, waits for the comparisons it and the events started (bounded by its context and the close) and names the files:
-  what an app answers as "restart needed" (decision "A base change answers restart needed": no base is rebuilt or
-  restarted live, any base change is applied by a restart), the same array the marks' `base` holds once its comparisons
-  ended; an apply answers them too (`restartNeeded`, after its own sweep). At the close it has three cases: closed while
-  its sweep runs, it rejects with the close's reason (the close ends a sweep under way); closed after its sweep, its
-  wait for the comparisons under way ends and it answers what the comparisons that finished before the close found (one
-  still reading is dropped); called once closed, it answers what the watcher knew at its close, reading nothing. An
-  apply closed before its rollout runs no step; a build or a discovery ending after the close leaves nothing tracked. A
-  file a base read and a plugin uses marks both (an API re-exporting plugin files). Every comparison reads without
-  blocking: a pipe put where a file was never holds it (it differs). One exception, latched: a file of the server's own
-  code whose timestamps show an edit after the process started is recorded as differing whatever its bytes, since Node
-  may have loaded other bytes than the scan read; `base` names it until the next restart, even when its bytes are
-  restored (the exact rule: `src/node/app/README.md`, "Plugins"). That rule alone trusts the file system's timestamps:
-  an edit in that window whose timestamps do not show it (a coarse or skewed clock) goes unseen there. A root the app
-  marks installed and a plugin it links are discovered once and built, never watched. A build is per plugin (a failed
-  one keeps its old code); `rollout` runs the app's steps in order (server, workers, clients; decision "Slice 7b's open
-  points" (3)). A reload control (a button, a CLI, an agent tool) is the app's. One base bundle per surface (host
-  packages and the app runtime) is an app's startup optimization, the web's in slice 11.
-- Project plugins, trust, snapshots, scopes and npm/git package installs: `apps/p2/docs/plugin-loading.md` (still the
-  reference for those; not in 7c).
+  install rebuilds every facet whose build bundled a package from that top. `acceptInstall(accept)` credits the same way without
+  npm: an app accepts installs someone else ran (an author's own `npm install` in their folder, which nothing under
+  `node_modules` being watched can show). One discovery; `accept(top, sharers)` judges each install top a plugin of it
+  (chosen or excluded) asks an install for by the bytes it read, with every plugin sharing that top as it read them (an
+  app's evidence: npm's lockfile matching them); an accepted top is credited, then one
+  verify, and the next apply rebuilds from `node_modules` as it is. One discovery for all tops: a judgement and its
+  credit see the same bytes, and an edit made after it is never credited by a later sharer. A `chord.external`
+  package a facet loaded stays in Node's module cache until a new process (the app's judge decides whether that needs
+  a restart). The caller's abort or the close ends it at once, a judge running too: no judge starts after it, the tops
+  credited before it stay credited. esbuild is an optional peer dependency.
+  A new repository comes from git (a shallow fetch of a ref) or npm (the packed package, its scripts not run,
+  extracted): `installPlugin` stages it in a hidden folder of the root, checks it as discovery sees it, renames it into
+  place and installs its dependencies; `fetchPlugin(source, dir, ctx, { npmCommand, maxUnpackedBytes })` is its fetch
+  alone, for an app that checks a repository before anything reads it (an inert preview): it writes the repository into
+  `dir` (made: an existing one is refused) and nothing else (no discovery, no naming, no dependencies), refusing an npm
+  package whose archive holds more than the bound decompressed (its entries with their tar headers, counted from the
+  gzip stream: the most extracting it can write, whatever the headers claim) before extracting it, rejecting with
+  `FetchRefused` (`reason: "unpacked_too_large"`, `max`): a refusal the app tells in its own words, apart from a
+  command that failed. Every command of an
+  install (git, npm, tar) runs in a process group of its own (`command.ts`; a process tree through `taskkill` on
+  Windows), killed with whatever it started and awaited, its killer too, when the context aborts (rejecting with its
+  reason), its output bounded to its last 64 KiB in a failure's message.
+- **The reload loop:** the marks say what an apply would change, computed by comparing disk with what runs (decision
+  "One file watcher: changed is what differs from what runs"), never latched from file events: a read (Windows reports
+  one as an event), a `touch`, a `chmod`, a checkout or a save of the same bytes mark nothing, and a change and its
+  revert leave no mark. One file watcher (`src/node/files/`; apps make their own from `@earendil-works/chord/files`)
+  keeps what is on disk under the roots (but the installed ones), the base directories, the plugin repositories linked
+  from outside the roots and the directories of the files what runs read: every entry's kind and stamp (device, inode,
+  size, modification time), each link's target, each directory's names, and the hash of each file someone compares. An
+  `fs.watch` event, of any kind and with any name
+  or none (an overflow), only asks it to look again: a debounced rescan of the tree or directory it concerns, which
+  lists and stats and reads a compared file only when its stamp changed or while it is racy (modified within 5 s of the
+  moment its hash was taken: a quick rewrite of the same size can keep the stamp). Windows and macOS watch a tree with
+  one recursive watch (on Windows a watch on a directory keeps its ancestors from being renamed: one at the tree's top
+  leaves plugin folders renamable); Linux and Android one watch per directory, made right before a scan lists it (Node's
+  recursive watch there walks `node_modules`); every target's ancestors are watched alone, so a target removed or made
+  again is seen. Every watch a target's first scan needs is made before that scan lists what it serves (its ancestors
+  and a recursive watch first, each directory before its listing elsewhere): a change before the watch is in the
+  listing, one after it is an event, so a server's start scans each tree once (a watch made later, after an event or a
+  replaced directory, still asks for a rescan of what it serves). A rescan asked for some paths scans those paths, not
+  the trees covering them: a build's view its folder's subtree, the entries of the directories its copied files lie in
+  and its links; a reread and a newly wanted file their own entries (decision "One scan for a server's start"). Nothing
+  under `node_modules` or `.git` is watched, listed or read; a dependency changes by an install; neither name is in any
+  listing. Nor is a discovered directory plugin's `test/` folder watched once discovery found the plugin (no build reads
+  a plugin's tests): it stays its parent's entry, but no tree lists it and an event beneath it concerns no tree; a build
+  that reads from one has it watched from then on and is made again with it listed. A rescan's part keeps its
+  directory's listing true to what it found (a new directory on its way is scanned whole), so names never disagree with
+  entries. A root is installed only when the app marks it (`{ path, installed: true }`: shipped with the app, changed
+  only by an upgrade, which restarts); Chord infers nothing from a path, and every other root is source. An installed
+  root's plugins, and a plugin it links, are discovered once and built, never watched or compared.
+  - **What runs** of a facet is its running record: the kind's first set (made at first use: what a host loads), then
+    what a rollout shipped to every host of every step (`rollout`): the files its build read with the hash of the bytes
+    it read (its own and copied ones), the targets of the links its imports and its facet file went through (every link
+    of a chain, a directory's too, as the system follows them, from the path esbuild selected: its resolution keeps
+    links, and each file is handed back to it by its real path, so modules are what they would be without links kept),
+    the names of each directory outside its plugin's folder one of its files lies in (and of that directory's parent for
+    an `index.*` file: `shared/foo.ts` beside `shared/foo/index.ts` changes what `../shared/foo` resolves to), and its
+    plugin folder's files but its `test/` folder's (never part of a folder view; a build that read from it lists that
+    folder and every directory beneath it instead), those three as the file watcher's layout showed them when the build
+    started and still shows after a rescan of them at its end (its view). A part the start did not show (a directory not
+    listed yet, a link not read yet) or that changed while the build ran counts as differing, also one that came back (a
+    link switched and restored: the layout keeps each names set and each link target as one object until it changes, so
+    the start and the end compare by identity): at most one extra rebuild, never a resolution blessed that the build did
+    not make (a `foo.ts` removed while esbuild took `foo/index.ts`, back before the rollout). A directory of its view the
+    start did not list but the end does (a copied file's, in an installed root's plugin or outside the roots: watched
+    only since another facet that copied from it runs) is no change anyone made: the build is made again at once, its
+    start listing it, so nothing is left to apply. The limit: a change undone
+    again between two scans, seen by esbuild alone, is not seen. Nothing in `node_modules` or `.git` is part of a view
+    (never watched: a plugin linked into `node_modules` is never compared). Plugin folders never nest (discovery refuses
+    overlapping plugins), so a folder's files are its plugin's alone.
+  - **A plugin is dirty** while a facet's record differs from disk (a file's bytes, gone, a link's target, a listing, a
+    file added or removed anywhere in its folder, assets too), was built as another plugin record (`samePlugin`: its
+    files moved, another root wins it), or is missing once its kind's first set exists (a plugin discovered since, a
+    failed first build; before a kind's first set nothing of it runs, so nothing is dirty); while it still runs though
+    discovery no longer has it, in a kind's current set or by a running record (a removal to deliver: every build names
+    it removed and every rollout ships the removal again until one delivers it to every host of its kinds, a host
+    failing a step's reload delivering nothing of that step's kinds, and its records go only then); or while it holds a
+    latched mark, something disk cannot show: a failed build (until a successful build of it runs everywhere, its first
+    build too), a facet a newer build superseded at a rollout, a copy of a file of a plugin directory discovery no
+    longer has (a removed plugin's readers, marked at the discovery that finds the directory gone, a build's or an
+    install's, or when a build that copied it before the directory went starts running after, and built by every build
+    though unnamed until their mark clears), an install of its dependencies (its plugins, every running facet that
+    bundled a package from that top, and a build started before the install that runs after it). A latched mark clears
+    once every facet of its plugin that runs, of each kind whose set exists, comes from a build started after the mark
+    (one counter, for latched marks only: a mark set while a build ran survives that build's rollout, and one kind's
+    first set never clears a mark another kind's facet still needs). A plugin whose newer build was shipped but is not
+    known to run everywhere is dirty (a facet that never ran everywhere too, when a host took it: its plugin may run
+    there, so its removal is pending until delivered; one no host took runs nowhere) and stays so until a rollout ships
+    a known build of it everywhere: failed on a host, a built kind no step shipped, a rollout that stopped after a step
+    shipped it, a copy of a build rolled out (no build the watcher knows), a host reloaded alone (`reload`). Edits
+    during a build need no rule: an edit of a file the build read after it read it differs from the record the build's
+    rollout brings, a revert to what the build read matches it.
+  - **Installs** are computed too: a plugin asks for one while the bytes of its `package.json` (with its install top's
+    when that is another file) are not the ones installed (as first found, or as its last install read them); a revert
+    clears. What is installed is kept per physical plugin (its name and directory): a plugin found at another directory
+    under its name (a link flipped to a fresh copy, another root's copy winning the name) is a new copy, its package
+    installed as found (none, when it has none); a first `package.json` added in place asks for an install; an install
+    that ends credits a plugin only while it is still at the directory it ran in. The bytes are the last discovery's
+    (read through links as discovery reads them, every file on the way watched) until a scan asked for at that discovery
+    has read them whatever their stamps (one it could not reach or read keeps them until the next discovery); links are
+    followed component by component, a linked directory's too. An install counts what its discovery read as installed at
+    once, whatever its caller does next, then verifies: an edit made while it ran asks again; it dirties the plugins
+    installing at its top then (not a copy that won the name meanwhile) and those whose running code bundled from it.
+    `acceptInstall` (installs the app accepts, made outside Chord) counts the bytes its one discovery read and dirties
+    the same way.
+    **`set`** (discover again) is latched: raised when an entry comes or goes where discovery looks (outside every
+    plugin: anything under a root or a repository linked into one from outside it, limited with `only` to the selected
+    folders and the entries and manifests on the way to them; a plugin's folder or its `src/`, a facet file at its top
+    or in its `src/`, a single-file plugin's file) or a `package.json` a plugin installs from, or its repository's,
+    holds other bytes through its links (each of a group edited together; an edit of the file it links to, or a link
+    switched to other bytes); cleared by a discovery that read every root and started after it. An install top no
+    discovered plugin has any more is forgotten (a build started before its last install counts as stale when it runs).
+  - **`base`** names changes of base code (the app restarts its hosts), the files, in order (empty when none), that
+    differ from the bytes a running base artifact read (each base bundle hashes what its loader hands esbuild; the
+    server's own code is recorded after the start by bundling its entry, nothing written or run), are gone, or are
+    source files new in a base directory (ones the start's inventory lacks, whatever a base bundle's record names),
+    each named once. It is one array, kept until a file enters or leaves it: a change of plugin marks only publishes
+    marks with the same `base`, and a change that leaves the marks as they were publishes nothing. The identity holds
+    on the watcher's host; a follower over a link gets a new array with every frame. Following the marks reads nothing.
+    A file a base read and a plugin uses marks both (an API re-exporting plugin files). One exception, latched: a file
+    of the server's own code whose timestamps show an edit after the process started is recorded as differing whatever
+    its bytes, since Node may have loaded other bytes than the scan read; `base` names it until the next restart, even
+    when its bytes are restored (the exact rule: `editedSince` in `src/node/surfaces/node-base.ts`).
+  - **Every save before an apply counts:** an apply (`Plugins.apply`) first verifies: every target is scanned and every
+    file a record names (running facets, base records, packages) is read and hashed whatever its stamp (in 64 KiB
+    steps, so the event loop turns between steps of a large file), so a save whose event is not delivered yet, or was
+    lost, or one that kept the file's stamp counts. An apply is rare and is the one moment a miss would ship stale code;
+    between applies the scans trust a stamp unless it is racy. `changedBase(context)` verifies the same way and names
+    the files: what an app answers as "restart needed" (decision "A base change answers restart needed": no base is
+    rebuilt or restarted live, any base change is applied by a restart), the same array the marks' `base` holds; an
+    apply answers them too (`restartNeeded`, after its own verify). Reads go through one limiter per watcher, at most 8
+    open at once (reads run on libuv's threadpool, 4 threads by default: more in flight adds no throughput while each
+    holds a descriptor; every path is still read, 8 at a time), each opened without blocking and checked to be a
+    regular file on its descriptor (a pipe put where a file was differs). A call that finds no descriptor (the process
+    is out of them elsewhere) is no answer: what was seen there stays, the next scan looks again, and every such path
+    of a scan is reported in one report (`PluginsError` `compare_failed`). Closed while a scan runs, a verify or
+    `changedBase` rejects with the close's reason; called once closed, `changedBase` answers what the watcher knew at
+    its close, reading nothing. An apply closed before its rollout runs no step; a build or a discovery ending after the
+    close leaves nothing. A watcher that cannot watch (the system's limit) reports `watch_failed` once; its watches
+    stop, its scans at a verify still see every save.
+  - **Discovery** is not watched for what it reads: every build (an apply's, a reload's) runs discovery again in full
+    over the roots but the installed ones (each listed once, its first complete listing kept), after the roots' first
+    scans, and takes its result: whatever discovery would find, a build finds, for any layout. A plugin that builds
+    otherwise now is built again with its new record: its files moved, or another root wins it with the same files (its
+    import rules are that root's), or its requiredness changed (the app's choice, else its root's); a directory plugin
+    whose `package.json` has other bytes asks for an install (every plugin using that `package.json`), and one that
+    became a single-file plugin loses its install mark (it has no manifest to install from). **Roots in a stack** (`{
+    path, stack }`, ERNDL-1839: a Pi's own plugin root over the family's shared one, as skills and prompts take the most
+    specific copy): of the roots of one stack the earlier is more specific, and a plugin whose name an earlier root of
+    its stack holds, or claims with a broken folder, is shadowed: listed apart (`shadowed`, with the path of what holds
+    the name), no problem, never built. A repository folder that is no plugin (an invalid `package.json` or
+    `chord.plugins`, no facet file) claims its name and every name below it (`suite` covers `suite/polls`, `@acme/polls`
+    never `@acme/polls2`); a listed folder or a single-file group that is no plugin claims exactly its name; a root's
+    claims count for the later roots of its stack only, the earliest claim covering a name naming what shadows it. So a
+    broken more specific copy keeps the name: nothing loads under it at discovery and its problem shows (unlike a build
+    that fails at a reload, which keeps the plugin's loaded facet: old code kept, not discovery taking the other copy
+    again). Between roots of different stacks or of none a taken name stays a problem; an overlap is a problem before
+    any shadowing, so one physical path has one owner (a single file reached through a root and a link to it too). A
+    shadowed plugin still owns its paths: an edit inside it asks for nothing, a facet file coming or going raises `set`,
+    a copy of one of its files stays its root's. A problem names the root whose listing reported it and, in a root of
+    repositories, the top-level `entry` it came from (a repository folder or a link, `acme-polls`; a merge's problem its
+    losing plugin's), so an app attributes a problem by listing, never by real path. A record that changed under a name
+    (another copy wins it, or it moved) drops the name's builds at that discovery, those under way too, before any
+    kind's first set reads them. Discovery follows the file watcher's read rules: each of its calls takes a descriptor
+    of the watcher's limiter under the build's context and the component's close (no call starts after the close, and a
+    caller waiting for the discovery stops at once); a call that finds no descriptor is no answer, never a missing entry
+    or an invalid manifest: the root it was listing keeps its last complete listing whole (its path goes into the
+    `compare_failed` report) and `set` stays until a discovery reads every root (the change it stands for may be in that
+    root), and a discovery of a root with no complete listing yet fails (the next use tries again); a facet file gone
+    since a kept listing fails its build, the plugin keeping its loaded facet. First uses at once share one first
+    discovery. It costs about 2 ms per build for a plugin root of 19 plugins, 4 ms for 48, 8 ms for 100
+    (`benchmarks.md`).
+  - **A selection** (ERNDL-1839): the app's `select(found, ctx)` hook runs after every discovery (each build, the first
+    use, an install's), with the merged discovery read-only (`found.plugins` the candidates, `found.shadowed`,
+    `found.problems` with `root`, `entry` and `claim`), and answers per Chord name `load { required }` or `exclude {
+    reason }` (display text); a plugin it does not name loads as its root says. An excluded plugin is one discovery did
+    not find, on every host: never built, no facet of it loaded as that plugin, in no set, removed by the next apply
+    that takes it when it runs (the existing removal path: `Built.removed`, every host reloaded without it, its records
+    retired), and no failure or problem; it is listed in `discovery.excluded` with its reason, and `discovery.choices`
+    is the map the hook answered (by identity), so the app pairs its own judgement with the discovery installed. It
+    still owns its paths (its folder is on disk): an edit inside it asks for nothing, a copy of one of its files stays
+    its root's (and evaluates in the importer's script, as any copy), its linked repository stays watched, its
+    `package.json` stays tracked by name (an edit made while it is off asks for an install once it is chosen), and an
+    install of a plugin sharing its install top credits it too. That sets it apart from a folder `PluginRoot.only`
+    leaves out, which is not discovered at all (no row, no path owner, no name holder). Requiredness is per plugin: the
+    answer's `required` is written onto the `Plugin` record (a new record only when it differs), which ships to every
+    host with the script, so the server and every worker reject `load` on the same answer (the runtime checks each
+    shipped `Plugin.required`); a root's `required` flag still makes its own discovery problems (missing, an invalid
+    package) fatal. A requiredness change rebuilds the plugin once (the record differs). The hook rejects only when it
+    has no answer or for what must stop the app (a required plugin missing): that discovery fails (the first use's
+    `load` rejects with it, an apply ships nothing) and the next use asks again. The hook reads `found` only: a call of
+    the component's discovering methods from it waits for itself. Discoveries run one at a time in the order they start,
+    so the hook's answers are installed in the order they were asked: a stalled install's discovery never publishes over
+    a later switch's. The next starts once the one before installed, failed or was cancelled (its caller's abort ends an
+    active discovery, whose late answer is dropped; a first use's discovery runs in the component's own context, so a
+    first-use caller's abort ends only its wait), or at the close. A kind's first set whose builds ran while a newer
+    discovery was published is made again from that one (the builds still valid reused), so an apply that read the newer
+    discovery finds the set as it chose. A chosen plugin with a facet of a made kind whose current set lacks it is
+    dirty: its removal shipped into the set, a host failed the step so its records stayed, and it was chosen again; the
+    next apply taking it ships it, so new hosts get it. So is one the set holds a facet of that it no longer has (a
+    failed build, an addition no host took): the next apply taking it drops that facet. A host reloads its kind's
+    complete set, so a script one reports it added or changed, an apply's build's or not (one shipped earlier that no
+    host took), counts as running from then on, as does one a host's load took and one a step or reload that threw was
+    given (it may have committed): a later removal of it is named and delivered. A build compares with the discovery as
+    of its call (what an apply's marks were computed from), so a discovery published meanwhile hides no change from it,
+    and with a kind's first set made while it waited for its discovery (made from a discovery in between): a plugin that
+    set holds otherwise builds too. A `Built` reflects the discovery it was made from: an app serializes its direct
+    `build`, `rollout` and `reload` calls with its applies and never ships a `Built` after a later discovery excluded
+    one of its plugins (it would bring it back until the next apply that takes it). Cost: the hook once per discovery,
+    the split one pass.
+  - **A scoped apply** (ERNDL-1839): `applyOnly(which, steps, ctx)` is `apply` restricted to the Chord names `which`
+    takes (a switch's one name, a source's link name and the names below it): on `apply`'s queue, with its verify and
+    discovery (the hook asked again), it builds the taken plugins that are dirty, new or build otherwise now and removes
+    the taken names that still run and are no longer chosen or found (a stray, named only by what runs, included); every
+    other plugin keeps its marks for the next apply. Another root winning a taken name replaces it on every host; not
+    taken, the old code runs and the name stays dirty. The one limit: a kind's first set is made at its first use (the
+    first worker, or a scoped apply's step of a kind not used yet) with every chosen plugin of it from the latest
+    discovery: a kind with no set has no earlier build to keep. A facet built earlier (an apply that stopped before the
+    kind's set) is reused, its edit since still pending; one never built is built from disk now.
+  - A build is per plugin (a failed one keeps its old code); `rollout` runs the app's steps in order (server, workers,
+    clients; decision "Slice 7b's open points" (3)). A reload control (a button, a CLI, an agent tool) is the app's. One
+    base bundle per surface (host packages and the app runtime) is an app's startup optimization, the web's in slice
+    11. The costs (a rescan of 1,663 files about 10 ms, an apply's verify about 20 µs per file read besides):
+    `benchmarks.md`.
+- **A test harness's facet build cache** (decision "A facet build cache for test harnesses"): `FacetCache`, passed to
+  `createPlugins` and `testPlugin` as `cache` by a test harness only, keeps the facets a test run's processes build for
+  the run's checkout (`under`) in the run's own directory, under the build memo's contract that the checkout does not
+  change during the run. Only a plugin whose root, folder, repository, linked repositories and API files lie there is
+  kept and taken, by its absolute paths and a key of the build options, the plugin's record and Node's and esbuild's
+  versions; a test's copy builds every time. A hit needs every file the build read to be that regular file, through no
+  link, with the bytes it read (a tripwire, not a validation of resolution); a failed build, one through a link and one
+  bundling a package are never kept. Production builds every facet.
 
 ### The plugin model (2026-11-01; slice 12)
 
 Decisions "Contracts come from where the plugin's code came from", "Plugins import only the app's versioned API",
 "The plugin model, points 3, 4, 5 and 8, imports and builds", "Single-file plugins", "Testing a plugin alone". The
-rule underneath: a plugin carries what it was written against, never the running app's newest file.
+rule underneath: a plugin carries what it was written against, never the running app's newest file; the files the
+app's API publishes are the API's, so a plugin copies the running app's, as it uses the running API.
 
 - **What a plugin may import:** its own files; the app's versioned API (`@acme/app/v3`, never Chord directly: Chord is
   not a host package plugins may name; the API re-exports the Chord surface the app supports); the npm `dependencies` of
   the importing file's nearest `package.json` inside its repository (bundled at the installed version); any other file
   of its root by relative path (another plugin's contract, a repository's `shared/`, another repository's of the same
   root, also one linked into the root from elsewhere, whose files count as the root's: a copy; a link on the way
-  pointing elsewhere rebuilds the importer); another repository's files through npm (`@bob/notes`, `@bob/notes/web`,
+  pointing elsewhere rebuilds the importer); a file the app's API publishes (`@acme/app/v3/notes`: a subpath of a
+  listed version that is none of the API's own modules, given `AppApi.files`), resolved from the API package through
+  its `exports` and copied like a file of the root, so every plugin of every root copies the running app's file and an
+  edit of it rebuilds them all; another repository's files through npm (`@bob/notes`, `@bob/notes/web`,
   pinned by an npm version or a git ref `github:bob/notes#<commit>`; a plugin inside a multi-plugin repository through a
   dependency on the whole repository, by path into it or its `exports`). A repository lists its plugin folders in
   `chord.plugins` (as pi's manifest). One facet imports one API version only. Everything a plugin imports is its own
   copy, but the host packages (decision "A plugin is a folder of a repository").
-- **Builds staying current** (ERNDL-1292, D113, D122): a build records the files it read and copied, and a change of any
-  of them dirties the plugin; the next apply rebuilds it on every host. An edit of a copied contract dirties every
-  importer, and a directory removed or replaced in place dirties everything a build used beneath it. A change made
-  during a build to a file the build reads for the first time still dirties it (the watcher keeps changes while builds
-  run and matches them against what each says it used). When a plugin is removed, the plugins that copied a file of it
-  (a contract imported by relative path) are built again though no one named them, and fail naming the file; a build
+- **Builds staying current** (ERNDL-1292, ERNDL-1781): a build records the files it read and copied, and once it runs a
+  file of them holding other bytes dirties the plugin (compared with what runs: "The reload loop" above); the next apply
+  rebuilds it on every host. An edit of a copied contract dirties every importer, and a directory removed or replaced in
+  place dirties every facet whose files beneath it are gone or hold other bytes. A change made during a build to a file
+  the build read differs from the record its rollout brings. When a plugin is removed, the plugins that copied a file of
+  it (a contract imported by relative path) are built again though no one named them, and fail naming the file; a build
   made against a discovery that changed meanwhile is checked the same way against the new one, for the plugin
-  directories that went. Only the latest build started of a facet publishes what it used (D122): a late, older one, or
-  one of a facet discovery forgot meanwhile, only returns its result, and an apply never ships such a facet over the
-  newer one (its plugin stays dirty, with a retry mark if it had none); builds and their records are retired per facet.
-  **A plugin whose build fails keeps its loaded facet and stays dirty until an apply ships a successful build** (D122),
-  its first build too and whether or not a host reported it. Plugins never overlap: a plugin inside or around another's
-  directory (a root inside another root's plugin) is a discovery problem, so every path has one owner. **No identity
-  across plugins:** each importer runs its own copy of a contract file it imports (copied by relative path, or bundled
-  from a pinned dependency: one module instance per plugin script, a new one at every rebuild), so nothing compares the
+  directories that went. Only the latest build started of a facet publishes its result: a late, older one, or one of a
+  facet discovery forgot meanwhile, only returns its result, and an apply never ships such a facet over the newer one
+  (its plugin stays dirty, with a retry mark if it had none); builds are retired per facet, records with the facet. **A
+  plugin whose build fails keeps its loaded facet and stays dirty until an apply ships a successful build**, its first
+  build too and whether or not a host reported it. Plugins never overlap: a plugin inside or around another's directory
+  (a root inside another root's plugin) is a discovery problem, so every path has one owner. A plugin in another's
+  `node_modules` (an app's built-ins installed in a plugin author's folder) lies inside none: nothing there is part of
+  the plugin around it. **No identity across
+  plugins:** each importer runs its own copy of a contract file it imports (copied by relative path, or bundled from a
+  pinned dependency: one module instance per plugin script, a new one at every rebuild), so nothing compares the
   declarations in it (contracts, registries, column sets, an app's kinds) by object identity across plugins: Chord
   matches them by name, version and fingerprint, and an app's layer above it does the same.
 - **Versions:** the app lists the API versions it provides; an unlisted one is a build error naming the available ones.
@@ -3946,10 +4415,10 @@ rule underneath: a plugin carries what it was written against, never the running
   carry no rule (the host-kind import check is removed: decision "A plugin is a folder of a repository"). A token or
   `local` contract used on one kind lives in that kind's file. Shared UI between plugins: an imported file (inlined,
   frozen at the importer's build) or a registry entry (one live instance).
-- **Base code** is the API modules, bootstrap (hosts, store, components such as `createHttp` and `createWorkers`, which
+- **Base code** is the API modules, bootstrap (hosts, store, components such as `createHttp`, which
   take settings and process values and return facets) and one start-data facet serving process values as core
-  objects. Every implementation, the harness and core registry providers included, is a plugin; the app's own root is
-  required (a failure at startup stops the app).
+  objects. Every implementation, the harness and core registry providers included, is a plugin; the app says which
+  plugins are required (a failure at startup stops the app: `select`), by default its own root's.
 - **Single-file plugins:** `<name>.<kind>.ts(x)` at the top of a root that is no repository, grouped by name, no
   `package.json`, importing only the API; a folder of the same name replaces it as the same plugin.
 - **Installs** from git (a branch, tag or commit cloned into `<root>/<repository>`) or npm (`<root>/<name>`,
@@ -3983,7 +4452,7 @@ validation, no clone of snapshots or ops.
   a newer server). Error reasons and message kinds are part of it. `PROTOCOL_VERSION` is 5 since ERNDL-1477
   (`hold.rebind`: a relay's re-hold, bound as a push), 4 since a `bound`'s `granted` indexed a version's ticks and
   given members, 3 since ERNDL-1242 (the `follow` message, `hold.follows`, a `state` entry's `fresh`), 2 since slice
-  15 (owner, 2026-11-26: p2 is deployed, and a variant-era host must be refused at its `hello`, not fail at its first
+  15 (owner, 2026-11-26: a deployed variant-era host must be refused at its `hello`, not fail at its first
   `bound`). Every message or reason change, and a change of what an index means, bumps it.
 - **One typed `Message`** (owner, 2026-10-22, "Wire protocol"): a pi-schema schema `MESSAGE`, a tagged union over
   `kind`, from which the protocol types derive; every decoded message is checked against it (compiled once) unless
@@ -4040,8 +4509,9 @@ validation, no clone of snapshots or ops.
   its references' last values (§7, "A reference that goes away"), unbound until a later `bound`. **Every call made
   before its caller learnt of the denial is answered `forbidden/revoked`** (owner, 2026-11-15): in flight, still waiting
   for a call-window slot (at the consumer, or at a relay for its upstream window), or crossing the `failed` on the wire;
-  whether it had got a slot is congestion, not access. A call first made after the denial meets the denied reference and
-  gets its plain `forbidden`. `PROTOCOL_VERSION` stays 1.
+  whether it had got a slot is congestion, not access. The one exception is a call that committed (owner, 2026-12-11):
+  it answers with its result, here as on its host (§6, "A call that committed answers"). A call first made after the
+  denial meets the denied reference and gets its plain `forbidden`. `PROTOCOL_VERSION` stays 1.
 - **Checks by layer:** the codec's structural decode, the `MESSAGE` envelope (skipped on trusted links), the bound
   version (ids, indexes, order), then the owners (`checkParams`, `checkArgs`, Delta's decoder).
 - **Unknown ids are ignored on both sides (Q1):** they are normal races (a `result` crossing an `abort`, a `call`
@@ -4168,13 +4638,14 @@ validation, no clone of snapshots or ops.
   instance's values). A version the instance does not accept gives no member: the reference waits unbound with its
   last values.
 - **A `failed` on a bound hold unbinds it** (slice 7b, model §5): the consumer applies it as a start-over plus the
-  failure (its calls waiting for a slot reject with it; the provider rejects its calls in flight once); the provider
-  detaches the hold's sources, drops its unsent pending ops and a queued `bound`, and keeps the ack slots of `bound`
-  and `state` messages already sent until their `ack` or the link's loss. A reload sends it when the object's type is
-  removed (`not_served`), its version is no longer accepted (`version`), or a restart's successor parks on a failed
-  dependency; a restart (once its old attempt no longer serves the hold's version) or a live failure already retrying
-  sends `loading`; both are followed by a fresh `bound` when the object is live again (applied as a re-binding; a
-  tab's watchers may get a frame for an unchanged member).
+  failure (its calls waiting for a slot reject with it; the provider rejects its calls in flight once, except a call
+  that committed, a denial included: its instance answers it, §6 "A call that committed answers"); the
+  provider detaches the hold's sources, drops its unsent pending ops and a queued `bound`, and keeps the ack slots of
+  `bound` and `state` messages already sent until their `ack` or the link's loss. A reload sends it when the object's
+  type is removed (`not_served`), its version is no longer accepted (`version`), or a restart's successor parks on a
+  failed dependency; a restart (once its old attempt no longer serves the hold's version) or a live failure already
+  retrying sends `loading`; both are followed by a fresh `bound` when the object is live again (applied as a
+  re-binding; a tab's watchers may get a frame for an unchanged member).
 - **A `loading` unbind keeps the calls in flight** (decision "Calls in flight survive a `loading` unbind"): the
   provider unbinds the hold as above but rejects none of its calls, and the consumer keeps them (only its calls still
   waiting for a slot reject `unavailable`). Each kept call gets exactly one answer from what it already waits on: the
@@ -4192,9 +4663,10 @@ validation, no clone of snapshots or ops.
 
 ## 23. Optional components
 
-The app kit's Node components (slice 10, `slice-10.md`, decision "Slice 10's points"): `chord/http` and
-`chord/workers` in `src/node/`; the web page host and the TUI are slice 11. Each is ordinary code on Chord's
-public API; nothing in the kernel depends on them.
+Node components (slice 10, `slice-10.md`, decision "Slice 10's points"): `chord/http` and `chord/workers` in
+`src/node/`; the web page host and the TUI are slice 11. Each is ordinary code on Chord's public API; nothing in the
+kernel depends on them. An app wires them itself (example 56's `start.ts`): Chord has no app kit and runs no worker
+processes (decision "The app kit and the workers component are gone").
 
 ### HTTP (`@earendil-works/chord/http`)
 
@@ -4244,11 +4716,14 @@ await http.close(ctx);                                // before host.close: drai
 - **A request's scope:** one `host.root` with its principal (an explicit `undefined`: anonymous; an anonymous scope
   gets no remote object served here, `forbidden` → 403) spans matching, wraps, the route and the response until its
   body is written or abandoned; its signal aborts on disconnect. `HttpRequest`: `method`, `path`, `params`, `query`,
-  `headers`, `origin`, `provenance`, `nonce`, `json(limit?)` (1 MiB; 400, 413), `body(limit?)`.
+  `headers`, `origin`, `provenance`, `framer` (the origin allowed to frame its page, a relay's shell), `nonce`,
+  `json(limit?)` (1 MiB; 400, 413), `body(limit?)`.
 - **Patterns** (D8): exact segments, `:name`, a trailing `/*`; decoded segments with `/`, `\`, NUL, `.` or `..` are
   400; the most specific match wins segment by segment; a pattern from two contributions is a reported conflict, the
-  first by plugin name wins; `HEAD` falls back to `GET`; no route: 404. A route is a function or `{ handler, page?,
-  crossSite? }`. Wraps (D2) as below.
+  first by plugin name wins; `HEAD` falls back to `GET`; no route: 404. A route is a function or `{ handler, public?,
+  page?, crossSite? }`. **Denied by default:** a request without a principal answers 401 before any plugin code runs,
+  unless its route is `public` (or `crossSite`, always anonymous); there is no sign-in by loopback alone. Who signs in and
+  how is the app's, through `Authenticators`. Wraps (D2) as below.
 
 ```ts
 type HttpResponse = { readonly headers?: Readonly<Record<string, string | readonly string[]>> } & (    // D5
@@ -4278,12 +4753,13 @@ order; Fastify's lifecycle phases and encapsulation are the model). Wraps may ad
 route's checks, never instead of them.
 
 - **Sockets** (D6): `sockets: { "/terminal/:id": (socket, request, ctx) => … }`, a `ws` WebSocket after admission
-  and the authenticators (no principal: 403 before plugin code), `maxPayload` per contribution (1 MiB), pinged after
+  and the authenticators (no principal: 401 before plugin code, unless the socket is `public`), `maxPayload` per contribution (1 MiB), pinged after
   15 s of silence and terminated 15 s later. **Links:** `links.path` upgrades to `host.accept(webSocketLink(socket), {
-  principal, limits })`; a client that stops reading is cut off past 4 MiB waiting; `links.opened(request, principal, close)`,
+  principal, admittedOrigin, limits })` (`admittedOrigin`: the upgrade's `request.origin`, which the link's calls read as
+  `ctx.admittedOrigin`, §4); a client that stops reading is cut off past 4 MiB waiting; `links.opened(request, principal, close)`,
   when given, hears each link opened (`close()` terminates it at once, as a revocation does) and may return what to
-  call when it closes (the kit counts an ephemeral sign-in's
-  links with it; a throw is reported as the hook `links.opened`). **What is removed is closed at
+  call when it closes (an app counting a sign-in's
+  links; a throw is reported as the hook `links.opened`). **What is removed is closed at
   once** (decisions Q6, "allowed hosts only through contributions"): a link or socket whose host, relay or socket
   handler leaves the router is terminated and its scope sealed; an upgrade is checked again against the current router
   after its authenticators answered.
@@ -4294,236 +4770,52 @@ route's checks, never instead of them.
 
 ### Workers (`@earendil-works/chord/workers`)
 
-`await createWorkers(host, Kind, { kind, entry, execArgv?, env?, authorize, admit?, principal, start, lock, idleMs?,
-store, plugins, onOutput?, onError }, ctx)` (`admit`: the route's admission, passed through, slice 14: no worker starts
-for a principal it does not allow; `store`: the server host's, required, `undefined` only without one, see "A
-worker's exit" below) bundles the kind's worker base, then routes `Kind` itself (`host.route`, keeping its
-`RouteHandle`): a forked worker per address over IPC, the link made at the fork, a start message `{ address, start,
-scripts, lock }` with the app's start data and the kind's complete current scripts (`plugins.scripts(kind)`; a start a
-rollout recovers, that rollout's set); the 60 s start timer covers the app's `start` hook, fork, lock and connect,
-never the load after `started` (Q4, amended by decision "One start timer covers the app's start hook"). `workers.state` (a JSON watchable per address key), `inputs`,
-`stop`, `retry`, `step(name)`, `close`; `workerMain(fn, { hostPackages, redact, onError })` is the child's side
-(`fn({ address, start, parent, plugins, onClose }, ctx)`, `plugins` a `WorkerPlugins` evaluating the shipped scripts,
-closers in reverse order). One live worker per address (`processLock`: an abstract socket on Linux, a named pipe on
-Windows, an exclusive flock on a directory per name on macOS and the BSDs, each freed by the kernel when its holder
-exits, decision "Process locks are kernel locks on macOS and the BSDs"; a start waits for a draining old holder
-without polling).
+An app runs its worker processes itself: how they are forked, kept alive, restarted and shipped plugins is the app's
+(Pi Roam's runner plugin). It routes a host kind (`host.route`, §3) to links it makes to them, and an address nobody can
+serve yet stays with the route (`RouteHandle`: `suspend`, `retry`, `recover`). Chord gives such a runner what must be
+right once; the entry point loads no esbuild, so a worker entry may import it:
 
-- **The worker base** (decision "Workers start from the base code the server booted with"): `entry` and the base code it
-  imports are bundled once by esbuild at `workers.build()` (the kit: right after the server listens, as it builds the
-  surfaces' base bundles; a start waits for it; `built.inputs`: the files read), and every worker of the kind is forked
-  from that snapshot: an edit of the app's source after the build (an agent half way through a change) reaches no
-  worker; a server restart applies it (the kit gives the inputs, each with its bytes' hash as the build read it, to the
-  watcher's `base` mark). A base that does not build fails every start of the kind (the kit reports it as `base_build`;
-  the server runs on). What it holds: the app's files and workspace
-  packages linked into `node_modules` (by their real paths); external, loaded by Node at each fork from where the build
-  resolved them: Node builtins and every package resolved under a `node_modules` directory (native addons and packages
-  reading their own files work as installed; they change only through an install, which needs a restart anyway).
-  Resolution as the child's Node does it (its `execArgv` `--conditions`, `main` only, `tsconfig.json` paths as esbuild
-  reads them); every imported module runs (`sideEffects: false` drops nothing); `import.meta.url`, `.dirname`,
-  `.filename`, `__dirname` and `__filename` name each module's source file. Split at each dynamic `import()` with a
-  literal specifier: the entry and the chunks it imports statically load at each fork, a lazily imported module and the
-  packages it imports only when the worker first imports it (an app's lazily loaded providers stay lazy; a module still
-  runs after its imports, but modules that do not import each other may run in another order than unbundled); a
-  variable-specifier import resolves at run time against its module's source file, outside the snapshot. ES modules,
-  each with its source map beside it (`<name>.mjs.map`, linked), forked without `--enable-source-maps`: Node would
-  parse the whole map at the first stack made text (Chord makes a kept error's stack text at once), about 1M positions
-  and 50 MiB of a p2 session worker's heap for its life; stack traces name the bundle's files and functions, and an app
-  that wants them mapped passes the flag in `execArgv`, at that cost. `execArgv` and `env` apply to every fork as before (modules an `--import` names load from disk at each fork).
-  The files live in one private temporary directory (0700, written again into a new one when a cleaner removed one of
-  them), removed at `close`. The worker's side alone is `@earendil-works/chord/workers/child` (`workerMain`,
-  `processLock`, `processLockState`, and what an app's own runner uses to work as the component does: the crossing of
-  errors and reports over the control channel, `crossed`, `uncrossed`, `crossedReport`, `uncrossedReport`, and the
-  rollout's comparison of what a worker runs with a set, `startSetOf`, `sameStart` (a starting worker by its start set,
-  D144) and `runsAll` (a ready one by what it says); such a runner's process link is the root's `TellingLink`, which
-  tells who closed it, ERNDL-1309): a worker entry importing it loads no esbuild. Plugins are unaffected: workers
-  evaluate the server's
-  built scripts. Cost: a build at start (the kit's test worker 55-100 ms, p2's session worker 215-250 ms, 4.2 MB of
-  code); a fork then loads the entry and its static chunks (the kit's test worker 60 ms instead of 360 ms from source,
-  p2's 350 ms instead of 760 ms; on a phone, splitting and the child entry took p2's fork from 690 to 301 loaded
-  modules, no provider SDK or esbuild among them, about 300 ms less to `workerMain`).
-- **Keep-alive** (D9, R3, Q5): the child reports when `host.activity`'s references, jobs and lingering objects and the
-  app's `busy` counts flip between all zero and not (local calls do not count; the first state with `ready`, which
-  also carries the load report); the server stops a worker idle for `idleMs` (5 min).
-- **Never restarted by itself** (R2): a crash, a `fatal` or a failed start leaves the address failed; its holders see
-  `failed { waiting }` and stay on the path (Q1); `retry(address)` or a rollout reaching workers clears it and starts
-  the held ones (Q2); a rollout recovers (`RouteHandle.recover`), so an address stopped after it failed stays stopped
-  until `retry`. `stop` suspends the address while it has holders (R1, Q3). **A stop asked while a start runs is
-  that start's stop** (ERNDL-1293): the route refuses the link that start returns while the address is still
-  suspended, and a child that loses its link before it returned one (also before the stop was asked: the grace
-  decides when it ends) is reaped after the grace and its start's rejection served nobody; either ends as the stop
-  (no failure, no `worker_failed`, no `resolve_failed`), never as a failed start. The workers keep no stop state the
-  route did not decide (D131): only a stop whose suspension the route holds marks the start, and each queued stop
-  knows its own. A suspension lifted during that start for a holder (a `retry`, the last holder's release followed by
-  a new hold; D120) drops that stop when the route takes the start's link, and clears the mark it set, so the kept
-  child's later crash or lost link counts as it is; a child that dies before its link is followed by a new start (the
-  route resolves again, §3 above). The last holder's release alone keeps the stop: the route refuses the link, and
-  the worker is gone when `stop` resolves. A stop of an address nobody holds suspends nothing (`RouteHandle.suspend`
-  says so), marks no starting child (one that dies before its link is a failure a rollout recovers) and stops, at
-  its turn, the worker the start makes. A running worker's lost link (killed
-  after a 5 s grace) is a stop its holders start a new worker after (`worker_link_lost`); a second within a minute of
-  the last recovery fails the address (`worker lost its link`; decision "A lost worker link is recovered from").
-- **A worker's exit** (decision "A worker's exit is published after its link's work ended", 2026-11-15): when a
-  worker process exits, its link is closed first (what it sent and was not handled yet is dropped; the calls it made
-  are aborted, so a transaction under a call's `ctx` not yet at its commit is refused), then the commits those calls
-  had already queued in the server's store settle (`store`, a required option; the kit passes its own), and only
-  then the exit shows in
-  `state` and the address's next start goes on. Nothing an exited worker reported is handled or lands after `state`
-  says it is gone: **a plugin needs no stale-worker check of its own.** Not covered: a call the server relayed to
-  another host (cancelled there when the cancel arrives) and work started outside the call's `ctx`. A running
-  worker's `state` entry carries its `incarnation` (its host's, the `ctx.incarnation` of its calls) from its link's
-  handshake on, so before its first call is handled, also one its startup makes long before `ready` (the route's
-  `opened`, §3): a store keeping reports across worker runs tags them with `ctx.incarnation` and compares.
-- **Errors in public and private** (decision "worker errors in public"): `state` and holders get a fixed message
-  (`worker failed to start`, `worker exited (SIGSEGV)`) or the child's redacted `fatal`; the full error and the stderr
-  tail go only to `onError` (`worker_failed`). Every app hook of a start (`start`, `principal`, `lock`, the fork) is
-  inside that boundary; a throwing `authorize` refuses the hold and is reported `authorize_failed`. `worker_exited` is
-  reported only for an exit nobody asked for.
+- **`processLock(name, ctx)`** (`lock.ts`; `processLockState` reads a lock without taking it): one live holder per
+  name: an abstract socket on Linux, a named pipe on Windows, an exclusive flock on a directory per name on macOS and
+  the BSDs, each freed by the kernel when its holder exits (decision "Process locks are kernel locks on macOS and the
+  BSDs"). A worker takes its address's lock before it opens its store, so a start waits for a draining old holder,
+  without polling.
+- **Crossing** (`crossed.ts`): errors and reload reports over a worker's control channel (`crossed`, `uncrossed`,
+  `crossedReport`, `uncrossedReport`): the message, code and reason, never a stack or a cause.
+- **What a worker runs decides a rollout** (`runs.ts`; decision "A worker says what it runs; the rollout decides at its
+  turn", ERNDL-1296): the runtime's `runs(host)` is each loaded plugin's name and the script its facet came from, its
+  digest and the plugin directory its evaluation bound (ERNDL-1548), as of its last settled load or reload.
+  `runsAll(runs, scripts)` says whether a ready worker runs exactly a set (one with a failed build never does, so it
+  ships every time); `sameStart(startSetOf(started), scripts)` whether a worker still starting was started with it
+  (failed builds by identity), so no rollout waits for a starting worker's `ready`. A start set keeps digests, never the
+  builds' sources.
 - **Workers never build** (D11): the server's plugins component builds every plugin; workers evaluate shipped
-  complete sets (`createPluginRuntime`, no esbuild); `workers.step(name)` ships a rollout's set to every worker that
-  does not run it (D12: `{ kind: "reloaded", host, report } | { kind: "stopped", host } | { kind: "failed", host,
-  error }` per worker shipped to). **What a worker runs decides** (decision "A worker says what it runs; the rollout
-  decides at its turn", ERNDL-1296): the runtime's `runs(host)` is each loaded plugin's name and the script its facet
-  came from, its digest and the plugin directory its evaluation bound (ERNDL-1548), as of its last settled load or
-  reload (a plugin whose new code failed keeps its loaded script, one never loaded has none, a reload aborted past its
-  commit gives what the commit applied; a reload still pending shows the earlier set, decision "A worker says what it
-  runs"); `workerMain` sends it with `ready`, `reloaded` and `reload_failed`, so it is known also after a reload that
-  threw. Each address's rollouts take turns in the order they arrived, whatever its start's phase (a rollout reserves
-  its turn when it arrives), one reload outstanding at a time; at its turn a rollout ships the set unless the worker
-  runs exactly it. From `ready` on that is what the worker said (the same plugins at the same digests from the same
-  directories: the same script from another root ships, its `pluginFile` binds another directory; a plugin whose build
-  failed is never run, so after `ready` a set with a failed build ships every time): a set it runs only in part (a
-  plugin that failed at its start or at a reload) ships again, a rollout back to an earlier set after a reload in part
-  ships it, and a set it runs ships nothing and lists nothing. A rollout never waits for a starting worker's `ready` (it
-  decides without `ready`, which nothing bounds once the worker connected): before `ready` the worker is decided from
-  its start message's builds (the same plugins, each script at its digest from its directory, each failed build the same
-  build, so an unchanged set ships nothing, also with a failed build in it; else the reload goes at once and the worker
-  applies it after `ready`, as before this change), so a worker that starts in part is retried by the next rollout after
-  its `ready`. A worker forked whose start has not recorded its set yet (its read may hold an older set than the
-  rollout's) is decided once it started. A reload a starting worker loses its link before answering ends at the loss
-  (`failed`, "its link is gone"), not at its exit, and a retried address's entry keeps its start's own error, also when
-  the server dropped the link before `ready`. A start a rollout recovers loads that rollout's set, so its entry reports
-  that load; a later rollout that finds it before its fork takes its turn at once and decides once the start started,
-  from its start message (the start timer bounds the wait); any other start before its fork is not listed, since it has
-  not read its set yet and reads the newest when it forks. A failure whose start still unwinds (published before the
-  route settled that start's rejection) is recovered once that start settled, with a new start, never joined; a new
-  hold's resolve of a failed address throws its failure synchronously, so no rejection of it unwinds for a recovery to
-  land in. Before `ready` a starting worker keeps only its start set's digests with their directories and failed builds,
-  never the builds' sources.
-
-### The app kit (`chord/app`; slice 13)
-
-Decisions "The app kit, point 1" to "point 5". `startServer(options)` on the server, `startWorker(options)` in a worker
-entry. Opinionated and small: an app is its API, its built-in plugins and a start script.
-
-- **Shape:** the app's layout is fixed: `src/api/v<n>/` (shared and per-kind modules) and the built-in plugins root
-  `plugins/`. The API is a real package (decision "Tutorial gaps" (3)): a workspace package of the app's repository
-  (`"name": "@acme/app"`, `"exports": { "./v1": ..., "./v1/web": ... }`) that npm links, so Node, TypeScript, tests and
-  plugin builds resolve it alike (a test imports a plugin's `contract.ts`). The data directory is a `startServer` option (no environment variables), default a dot directory named after
-  the app in the home directory. One server; worker kinds are a list the app defines, each a host kind with its own
-  params (sharding is the app's) and how it starts (entry, start data, principal, idle time); zero kinds is a server
-  with clients only.
-- **Principals and users:** the principal is tiny (a kind and an id) and the app's type; the kit needs only the server's
-  principal, each worker's (with worker kinds) and the owner's, values of that type the app chooses (decision "The kit's
-  owner is a principal the app chooses": the owner may be one of the app's users; the kit adds no kind of its own). The owner is
-  strict JSON and never the server's principal (refused at start); the kit serves it as start data (`AppInfo.owner`).
-  User data lives in objects keyed by the user's id. Optional kit plugins: users (accounts with an app-supplied profile
-  schema), authenticators (device pairing, invite links, an ephemeral pick-a-name login).
-- **Authentication:** no owner by loopback alone: the start script prints a link with a one-time token that sets a
-  signed cookie of the owner's sign-in; the owner link, the owner token file and device pairing sign in as the app's
-  owner principal, and the owner-only routes (pairing's approval, invites) recognize it by canonical JSON, each
-  principal's key computed once per principal object; a change of the owner between starts replaces the owner token file
-  and revokes its old sign-in; deny by default (the HTTP component refuses requests without a principal unless the route
-  or socket is public); `SignIns` issues and revokes sign-ins (one browser or device signed in as a principal: its
-  cookie or token, its expiry, its revocation; decision "Sign-ins, not sessions"); command-line clients send a token in a header (an
-  owner token file readable only by the app's OS user; a device pairing flow from other machines). A token is
-  `<id>.<secret>`, only the secret's hash kept; a browser carries it in the signed cookie `chord-sign-in`. Browser and
-  device sign-ins persist in the server's store and end unused after 400 days (a browser's cookie is renewed once it is
-  a day old); ephemeral ones (the pick-a-name login) live in memory only, at most `limits.ephemeralSignIns` (1,000;
-  past it the oldest ends), each ending with its client's connection (its last link closed and none opened for a
-  minute) and with the server's run.
-- **Storage:** one store for the server, a directory per worker under its kind and address with its store; plugins
-  never use data-directory paths. `Files`, one per host (decision "Files v2"), is the default file storage: its
-  bytes as immutable blobs in the host's `files/`, its index in tables of the host's store; every file in a space at
-  a path, folders as index entries and moves in the index only, a version per write and copies sharing blobs (a blob
-  goes once nothing references it), small writes and chunked transfers, idempotency keys, fixed indexed metadata
-  (`source`, `ref`, `key`, `mime`, …) plus free `meta`, queries by folder, path, `ref` and `key`, live folder
-  listings (`FilesFolder`), a summary per space a worker pushes to its server's index, caps per host, and
-  `copyFiles` for a new address made from an existing one. Raw directories only where a real path is needed, owned
-  by one object, under the worker's directory. Export and import the data a host created (`exportData`, `importData`): the store's archive plus its
-  files; export stops nothing (a running worker packs its own store; without one the server reads it under the
-  worker's lock), import refuses an address that has data (decision "App kit naming and export").
-- **Data belonging to the address** (decision "Documents and table rows can belong to a host"; spec
-  `host-keyed/spec.md` §6): the kit's archive format 2 adds `server.archive`, the server's records and rows belonging
-  to the address (`exportHostData`, JSONL). The server's part and the worker's part are taken at two points in time
-  (no transaction spans two stores). `importData(archive, address, ctx, { existing })` refuses an address with data
-  (a directory, or server records or rows), replaces it with `existing: "replace"`, and copies under another address
-  of the kind (host cells and keys rewritten); `deleteData(address, ctx)` (refused while the worker runs) removes the
-  directory and the server's data. **Ordering, no durability promise** (owner, after the delta review: no journal):
-  under the worker's lock an import unpacks whole into staging (nothing changed yet), moves an existing directory
-  aside (replace), renames staging into place, and commits on the server last, the one commit; a failure before it, or
-  a definite refusal, undoes the renames and rejects; an unknown outcome (`storage_failed`) undoes nothing and is
-  reported in the rejection; the aside directory goes only after the commit. A delete commits on the server first,
-  then removes the directory. Crash windows: an import between placing the directory and the server's commit (fix:
-  import again with `existing: "replace"`); a delete after the server's commit (an orphan directory nobody refers to,
-  removed by a repeated `deleteData`); leftover staging directories.
-- **Plugins:** the app's root (required) and the user's root in the data directory; installs from git or npm; one
-  "apply changes" call builds and rolls out to the server, then every running worker. The kit serves it to the owner
-  as a remote object on the server, `AppChanges` (`chord.app.changes`, params `{}`; decision "The kit serves the reload
-  control", owner, 2026-11-11; not built yet): state `marks` (the plugins component's state: `dirty`, `install`, `set`,
-  `base`, the changed base files) and `apply()`, which runs `applyChanges` and answers each step's host, the plugins
-  whose new code failed and kept the old, and the base files a restart would apply (`restartNeeded`); any other
-  principal is refused `forbidden`. Pages, terminals and agent tools use the one object.
-- **Restart needed** (decision "A base change answers restart needed"): `plugins.state.base` names the base files that
-  differ from what runs, compared by content (§21, the reload loop, with its one latched exception): the app's `base`
-  files and directories hashed at start, the server's own code (a best-effort static scan of its entry,
-  `process.argv[1]`, bundled by esbuild with the server's conditions only to record what it reads, in the base child,
-  killed at the close: the literal imports of the start script's graph, lazy ones included, never a computed `import(x)`
-  or a loader's module; a static import of a file that does not resolve recorded as gone, any other unresolved import
-  left out, a failed scan reported), and the bytes each base read (the page's, the terminal's, each worker kind's),
-  compared once when the kit watches them and at every change. A base that did not build is recorded as never built (its
-  entry with a hash no bytes have), so `base` names it until a restart builds it. `applyChanges` answers the rollout's
-  result and `restartNeeded`, the base files changed (in order, after the apply's sweep: every save completed before the
-  call counts); nothing is rebuilt or restarted live. An apply during the start's recording (before `app.baseWatched`
-  settled) waits for it, bounded by its context and the close, so its answer covers the code the start records; once its
-  rollout ran it never rejects (the answer waits for comparisons under way or the close, not the caller). The bases'
-  records and the scan are added after the start, off its path (`app.baseWatched`; until it settles `base` is not known,
-  an empty list may mean "not compared yet"; the close does not wait for it): the server answers meanwhile. The latched
-  exception covers the window between Node loading the server's modules and the scan reading them; an edit whose
-  timestamps do not show it (a coarse or skewed file system clock) goes unseen there. The page's and the terminal's base
-  resolve packages with the server process's conditions (`--conditions`/`-C` of its flags and `NODE_OPTIONS`), or the
-  app's `web.conditions`/`tui.conditions`; a worker kind's with its own `execArgv`.
-- **Startup cost:** `startServer` resolves once the server listens; nothing it built is kept between starts (owner
-  decision "A"). The web and terminal base bundles and each worker kind's worker base are built right after the listen,
-  at once, from the files as they are then (`app.basesBuilt` settles once every build ended): a page request (the page,
-  the surface's files, its `base` hash, a launcher's start) waits for its surface's build, a worker start for its
-  kind's. A base that fails to build is reported (`AppError` `base_build`) and fails only what needs it: the page and
-  the surface's files answer 503, the kind's workers fail their start; the server runs on, and a restart builds again.
-  An Apply waiting at a surface's step for its initial build stops when its context is aborted (the build goes on: it
-  is shared). The kit's close first ends its own work, the context its surfaces were made with and its scan runs in: a
-  surface's build under way and the scan stop, their children killed, before HTTP drains the requests, so a request
-  waiting for a stalled build answers 503 and the close does not wait for it. The scan of the server's own code runs after the builds. Workers are forked with
-  `NODE_COMPILE_CACHE=<dataDir>/cache/node`, and each kind's worker base is written to
-  `<dataDir>/cache/workers/<kind>/` at its first fork (emptied first, removed at close), only while the start holds the
-  data directory's lock: a build that ends after its start closed writes nothing. The path stays the same, so Node's compile
-  cache knows the files (about 18 ms of the first worker's start). The server's own process must get
-  `NODE_COMPILE_CACHE` from its supervisor or start command (its modules load before the kit runs). A minimal server's
-  `startServer` takes about 30 ms; example 53's about 40 ms, its first worker answering about 320 ms after the start
-  began (was about 560 ms with the builds on the start's path); Node's loading of Chord's source before the start script
-  (about 390 ms, about 110 ms with a warm compile cache) is the remaining cost.
+  complete sets (`createPluginRuntime`, no esbuild); a rollout step of the app's (`RolloutStep`) ships them
+  (`{ kind: "reloaded", host, report } | { kind: "stopped", host } | { kind: "failed", host, error }` per worker).
+- The process link is the root's `TellingLink`, which tells who closed it (ERNDL-1309).
+- **A worker's exit is published after its link's work ended** (decision of that name), which the app's runner has to
+  do: when a worker process exits, close its link first (what it sent and was not handled yet is dropped; the calls it
+  made are aborted, so a transaction under a call's `ctx` not yet at its commit is refused), wait for
+  `store.settled()` (the commits those calls had already queued), and only then say the worker is gone and start a
+  successor. Then a plugin needs no stale-worker check of its own. Not covered: a call the server relayed to another
+  host (cancelled there when the cancel arrives), and work started outside the call's `ctx`.
 
 ### Web and TUI (slice 11)
 
 Decision "Slice 11's points", "Slice 11, P3" to "P9", and "Tutorial gaps" (1) (page state).
 
 - `chord/surfaces` serves the client surfaces (web and terminal) from the server; `chord/web` is a page's client host
-  with its connection loop (p2's `keepConnected`), loading and applying the plugins' web facets. A base bundle per
+  with its connection loop, loading and applying the plugins' web facets. A base bundle per
   client kind built on the server from the app's entry (content-hashed; packages resolved with the server process's
   conditions unless the app gives its own, so a page runs the Chord source the server runs; the fonts, images and
-  WebAssembly its stylesheets name are files under `assets/`, named by their content; built in the base child, which a
-  surface's `close()` or its context's abort kills, or taken from a harness's build memo: decision "A build memo for
-  test harnesses", a base kept for a test process's life by its request, under the harness's contract that the
-  checkout does not change meanwhile); at page load the kind's
+  WebAssembly its stylesheets name are files under `assets/`, named by their content; a page's is an ES module, each
+  literal `import("…")` in it a lazy chunk under `lazy/` named by its content, fetched once at its first call and
+  sharing the script's modules through shared chunks the page preloads, its inputs recorded with the rest (an edit is
+  base code: restart needed), a fully dynamic `import(x)` or one of a file that does not resolve a build error naming
+  its file, in a package the base imports too, a template or conditional target every file it matches (decision "Lazy
+  page modules"); built in the base child, which a surface's `close()` or its context's abort kills, or taken from a
+  harness's build memo: decision "A build memo for test harnesses", a base kept for a test process's life by its
+  request, under the harness's contract that the checkout does not change meanwhile); at page load the kind's
   current plugin set as one combined file named by its hash, later changed plugins one script each, each a script that
   registers itself (no eval); new scripts apply in place (`host.reload` in the page), their stylesheets (named by their
   content) loaded before and each plugin left with the stylesheet of the code it runs; pages learn of them through an
@@ -4532,7 +4824,10 @@ Decision "Slice 11's points", "Slice 11, P3" to "P9", and "Tutorial gaps" (1) (p
   local object follows the build's state (`self.follow`), so nothing is pushed and a client holding it during the build
   gets the first set when it lands; a page reloads when it sees another base (after the server's restart). A client starts without its
   server (a page renders offline, a service worker's kept page): it follows the scripts object in the background and
-  applies the set shown when following begins as well as later ones.
+  applies the set shown when following begins as well as later ones. The web surface answers where a position a page's
+  stack names in a published file of its last few sets is in its plugin's sources (`pagePosition`, read only: a
+  plugin's own script through its inline map, the combined file through the part holding the line; decision "Page
+  positions in published scripts"), so an app reports a page's errors at its plugins' files and lines.
 - **The connection loop** (`surfaces/connection.ts`, decision "Slice 11, P6"; the same loop in a page and a terminal's
   sandbox, its clock, timers and wakes given): after a drop it reconnects after 250 ms doubling to 5 s (reset by a
   connection open 10 s; the longest pause while the device is offline), at once on a wake (visible again, back online,
@@ -4543,10 +4838,10 @@ Decision "Slice 11's points", "Slice 11, P3" to "P9", and "Tutorial gaps" (1) (p
   network just woken), one question at a time (closes while one is open ask nothing more); a "no" stops the loop, and
   an attempt it ends is reported `waiting`. A client asks the server's base there: another one stops the loop, then
   calls `outdated` (a page reloads). States: `connecting`, `connected` (the socket opened), `waiting`.
-- An app with an HTTP stack of its own (p2) serves the surface's files itself (`webSurface({ routes: false, ... }, context)`:
-  the surface contributes no `Http` routes and gives `file`, `pageAssets` and `base`); a page styling itself turns the
-  kit's themes off (`startPage({ themes: false })`: no `Themes` provider, nothing written on `:root`); a page built
-  offline and served elsewhere (p2's Cloud Brain page)
+- An app with an HTTP stack of its own serves the surface's files itself (`webSurface({ routes: false, ... }, context)`:
+  the surface contributes no `Http` routes and gives `file`, `pageAssets` and `base`); a page styling itself turns
+  Chord's themes off (`startPage({ themes: false })`: no `Themes` provider, nothing written on `:root`); a page built
+  offline and served elsewhere
   is static (`startPage({ follow: false })`: its combined plugins only, no updates, never outdated); a server whose
   loader resolves packages through a tsconfig's `paths` (a source checkout without `dist/`) names it (`tsconfig`), and
   the base resolves through them too. Decision "Surfaces for an app with its own HTTP stack and styling".
@@ -4557,24 +4852,30 @@ Decision "Slice 11's points", "Slice 11, P3" to "P9", and "Tutorial gaps" (1) (p
   light theme (`ThemeChoice`, remote on the server, a preference kept per the host's principal key like the locale
   choice), the system preference chooses between them; a page writes the active theme as CSS variables on `:root`
   (`--<role>`, its `web` extras), a terminal looks a role up (`terminalColor`: true colour or the nearest of 256).
-  Plugins scope their CSS with CSS modules.
-- `chord/react`: `HostProvider`, `useHold`, `useWatch`, `useRegistry(R)` (`R` may be `undefined`: no value; a value read
-  for another registry or host is never shown after `R` or the host changes), `useRefState`,
-  `useEvents(member, listener)` (an event member subscribed while mounted, below "Channels"), and
-  `usePageState(key, initial)`: `useState`'s pair kept by the page's host under a key, so a component remounted by a
-  plugin reload (a new function) keeps it (§21, "UI on client hosts"). `useWatch` of an ended or denied reference's
-  member gives its last value (§7, "A reference that goes away"); `useLive` says it is gone. `useLive(ref)` (slice 15
-  §1.5): the reference while it is live, and while it loads again after it last settled live (a rebind for another
-  `granted`, a link drop: the tools stay up, calls park; the reference's own history, not what a render read),
-  `undefined` otherwise (no reference, its first load, failed or denied, ended); it re-renders when that changes and
-  when its `granted` changes, so given members come and go in the same render as the grant (a held reference binds after
-  the first render, an admission's other allowed value rebinds it while the component is mounted, §6). The terminal's is
-  `TuiScope.live(ref)`, a reader. `useWatch(undefined)` and `useEvents(undefined, …)` do nothing.
+  Plugins scope their CSS with CSS modules. A facet's stylesheet names each CSS module in its source map by its path
+  relative to the plugin, as a script's map names its files, so the same files build the same stylesheet, and the same
+  content-hashed name, in any checkout.
+- `chord/react`: `HostProvider`, `useHold`, `useWatch`, `useRegistry(R)` (`R` may be `undefined`: no value; a value
+  usable when the component renders is there in its first render, read with `host.usableRegistry`, one commit; otherwise
+  it comes once usable, through `host.registry`; a value read for another registry or host is never shown after `R` or
+  the host changes; a value lost later shows `undefined` and its recovery re-renders, §11), `useRefState`, `useEvents(member, listener)` (an event member subscribed while mounted, below
+  "Channels"), and `usePageState(key, initial)`: `useState`'s pair kept by the page's host under a key, so a component
+  remounted by a plugin reload (a new function) keeps it (§21, "UI on client hosts"), and `useSettled(value)`: the
+  settle every Chord reader runs after a client reload (§21), for an app's own reader of a host value that may carry
+  plugin code. `useWatch` of an ended or denied reference's member gives its last value (§7, "A reference that goes
+  away"); `useLive` says it is gone. `useLive(ref)` (slice 15 §1.5): the reference while it is live, and while it loads
+  again after it last settled live (a rebind for another `granted`, a link drop: the tools stay up, calls park; the
+  reference's own history, not what a render read), `undefined` otherwise (no reference, its first load, failed or
+  denied, ended); it re-renders when that changes and when its `granted` changes, so given members come and go in the
+  same render as the grant (a held reference binds after the first render, an admission's other allowed value rebinds it
+  while the component is mounted, §6). The terminal's is `TuiScope.live(ref)`, a reader. `useWatch(undefined)` and
+  `useEvents(undefined, …)` do nothing.
 - `chord/tui/launcher`: a Node client connecting with a token, always running the downloaded code (the app's terminal
   entry on `chord/tui`) in a sandbox (decision "The terminal's sandbox is a child process": a child process on pipes
   with an empty environment, `--permission` granting nothing and no SQLite; the builtin allowlist and a frozen
   substitute `process` inside; a bridge terminal; the trusted launcher outside, confirming copy, open and attach on its
-  own prompt); a component scope (`hold`, `watch`, `registry`, `on` (an event member's listener), released on dispose,
+  own prompt); a component scope (`hold`, `watch`, `registry` (a reader: a value usable now is read at once, so the
+  first draw has it), `on` (an event member's listener), released on dispose,
   one `changed` callback for the
   app's redraw; `pageState(key, initial)`, the host's page state shared with `usePageState`; `optimistic(read, reduce?)`,
   a reader showing optimistic actions while their calls are pending, with `add` and `pending`, React's `useOptimistic`,
@@ -4584,8 +4885,8 @@ Decision "Slice 11's points", "Slice 11, P3" to "P9", and "Tutorial gaps" (1) (p
 
 Decision "Messages and languages in the app kit", refined in the build (2026-11-03). Text people read is rendered per
 viewer, never by a server. The shared parts are in Chord's root (`src/surfaces/`, portable), `useMessages` in
-`chord/react`, `scope.messages` in `chord/tui`, `lang` and `dir` in `chord/web`; the kit serves `Translations` on the
-server, workers, pages and terminals and `LocaleChoice` on the server. Apps re-export what their plugins use.
+`chord/react`, `scope.messages` in `chord/tui`, `lang` and `dir` in `chord/web`; an app serves `Translations` on the
+server, workers, pages and terminals and `LocaleChoice` on the server (`translationsFacet`, `localeChoiceFacet`). Apps re-export what their plugins use.
 
 ```ts
 // plugins/notes/messages.ts: one shared file every facet that renders imports
@@ -4613,12 +4914,14 @@ draft.notice = messages.message("saved", note.title, note.at);   // { namespace:
   message's params (a currency) as one constant per variant; an inline literal is a new formatter per call, collected
   with the literal (about 7 µs more than before the cache: its `WeakMap` entry, accepted). Outside a render nothing is
   kept (no hot path, and the platform's default locale can change, a browser's).
-- **`t` is per host** (refinement (3)): `useMessages(t)` returns `{ t, locale }` bound to the `HostProvider`'s host and
-  its language; `scope.messages(t)` returns a `t` reading the host's language at each call, its change calling
-  `changed`; `t.in(language)` binds to any `Language`. The plain `t(key, ...args)` renders in the language of the
-  render under way (a **render scope**: synchronous, set while a bound `t` calls a message function, so a nested plain
-  `t` or `formatTime` follows it), and outside one in the first catalog (servers, tests, logs). No module-level current
-  language: one process runs many hosts, and a server renders per recipient.
+- **`t` is per host** (refinement (3)): `useMessages(t)` returns `{ t, locale }` bound to the `HostProvider`'s host,
+  `scope.messages(t)` a `t` bound to the scope's: both read the host's language at each call (`t.reading(read)`, a `t`
+  reading the language `read` returns), so one kept past a change renders the current language and keeps none (§21, "UI
+  on client hosts"); `useMessages` gives a new `t` with each language (memoized children see the change),
+  `scope.messages` calls `changed`; `t.in(language)` binds to any `Language`. The plain `t(key, ...args)` renders in the
+  language of the render under way (a **render scope**: synchronous, set while a bound `t` calls a message function, so
+  a nested plain `t` or `formatTime` follows it), and outside one in the first catalog (servers, tests, logs). No
+  module-level current language: one process runs many hosts, and a server renders per recipient.
 - **Rendering a key:** down the language's chain (`pt-BR`, `pt`): the host's `Translations` catalog for the namespace
   and locale, else the plugin's own; else the first catalog. Each key found further down is reported (`fallback`), a
   contributed message that throws is reported (`failed`, naming its plugin) and the chain goes on (use sites guard
@@ -4654,13 +4957,17 @@ draft.notice = messages.message("saved", note.title, note.at);   // { namespace:
   list first and so evict first whatever its age (`"42"`). Picks stored before (under the bare canonical JSON) are never
   read again, so every app's picks reset once with this change, and age out under the bound. A client's
   `followActiveLanguage(host, preferred, changed, report, ctx)` resolves the locale: the pick when a catalog offers it
-  (or a base or another region of its language), else the first of the device's languages offered (`navigator.languages`
+  (or a base, or another region of its language written in the same script: `zh-Hant` for `zh-TW`, never `zh-Hans`),
+  else the first of the device's languages offered (`navigator.languages`
   on a page, followed on `languagechange`; the system locale in the terminal: the launcher's `locales`, by default
   `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`, then `Intl`'s, passed in the bridge's start), else English (the source of
-  truth), else the first offered. The result, a `Language` (`{ locale, dir, chain, translations, report }`; `dir` from
-  the locale's likely script), is the host's page state under `chord.language`, which `useMessages` and `scope.messages`
-  follow; it changes only when the locale or the index does, nothing reloads. A page writes `lang` and `dir` on its root
-  element. Reports go to the client's `onError` once each (`{ kind: "messages", report }`).
+  truth), else the first offered. The result, a `Language` (`{ locale, formats, dir, chain, translations, report }`;
+  `formats` the device's own tag of the locale's language and script, in which dates and numbers are formatted (`en-IN`
+  for English texts on an Indian device), else the locale; `dir` from the locale's likely script), is the host's page state under `chord.language`, which `useMessages` and `scope.messages`
+  follow; it changes only when the locale or the index does, nothing reloads. The follower keeps no index of its own:
+  when `Translations` loses its value (its provider went, or a reload retired its composition and the next one throws)
+  the language falls back to no translations until the registry has one again (§17). A page writes `lang` and `dir`
+  on its root element. Reports go to the client's `onError` once each (`{ kind: "messages", report }`).
 - **Messages as data:** `t.message(key, ...args)` returns `MessageData<"notes", "saved">` (`{ namespace, key, params }`;
   `Message` is the link protocol's), only for keys whose arguments are JSON scalars (`MessageParam`), so a `Date`
   argument does not compile. A contract member uses `MessageSchema` (any namespace and key). Both live in the kernel's
@@ -4746,7 +5053,7 @@ loop. Chord has no stream type (it would need its own rules for drops, cancellat
   any Durable context: `chord(async (ctx) => …, context)` = `host.root(fn, context)` (host principal; attribution as
   data; references released when `fn` settles; slice 8 D3). No wrapping of
   tools and no p3 `defineTool`. Clients are never reachable this way (they are not addressable): a tool that needs the
-  user goes through an owner's state, e.g. the Questions service (`apps/p2/docs/questions.md`): the model-facing
+  user goes through an owner's state, e.g. the Questions service: the model-facing
   `ask_user` tool and any other tool call `Questions.ask`/`wait`, tabs render the open questions and `answer` them.
   Documented with this example.
 - **Code mode** (a plugin) keeps owning its `pi-codemode` sandbox; its tool entry looks up the current sandbox when
@@ -4759,7 +5066,7 @@ loop. Chord has no stream type (it would need its own rules for drops, cancellat
 
 Adopted in the kernel: host = identity plus incarnation; the loader is an adapter; values independent of the
 transport; durable state only in persisted documents. A Durable Object deployment
-(`apps/p2/docs/research/chord-on-durable-objects.md`) would map a logical host to a DO, compose plugins at build time
+would map a logical host to a DO, compose plugins at build time
 (Workers forbid `eval`), replace the relaying tree with edge routing and use alarms for routines.
 
 > **Decision needed: a Durable Object profile.** Problem: a DO can lose its memory while clients stay connected
@@ -4792,8 +5099,6 @@ transport; durable state only in persisted documents. A Durable Object deploymen
   the data; a plugin's private document is read only by that plugin. Example: subagents mark one-shot and
   cwd-following child conversations in a core per-conversation policy document (`readOnly`, `followsSessionCwd`);
   chat and relocation read it; `ReadOnlyConversations` and `SessionCwdFollowers` go away.
-- **p3 is built next to p2,** fully isolated (`apps/p3`, own data directory), without migrating p2 data; plugins are
-  derived from the functionality map (`apps/p2/docs/p3-functions/`), not ported one to one.
 - **Session lifecycle:** archive retires nothing (stops the worker, ends guest access, closes forwards); a session
   delete removes the whole session (tagged documents, the worker's databases, files, the catalog entry).
 
@@ -4807,7 +5112,6 @@ this document):
 | # | Topic | Section | When |
 | --- | --- | --- | --- |
 | 11 | where a flow lives | 20 | when login is ported |
-| 14 | project plugins | 21 | own pass over `plugin-loading.md` |
 | 16 | a Durable Object profile | 24 | when a DO target becomes concrete |
 | 24 | a per-type drain override: a host option or fixed (no install watchdog: `reload` takes the app's context, decision "Slice 7b's open points" (4); a restart's old attempt is bounded by `reloadDrainTimeout`; a failing job `finish` backs off 1-60 s and blocks after five failures, decided) | 3 | if a real case needs it |
 | 28 | Astra's circuit breaker (a hard transport-buffer cap plus a stall deadline); the heartbeat is built, the cap was never decided | 3 | if a real case needs it |
@@ -4866,9 +5170,11 @@ const accepted = checkAccepts(NotesV2, {
   `changeTick(name, { label?, gives? })` (a label alone keeps the fingerprint) and `splitTick(from, { to: { label?,
   gives? }, … })` (new names only, at least two; ticks that gave `from` give all of them), for a local contract's keyed
   members `keyed`, `addKeyed`, `removeKeyed` (slice 7b; owner,
-  2026-10-26: keyed members' versions are mapped per key), and for event members `event`, `addEvent`, `removeEvent`
-  (decision "Events: fire-and-forget members"). Every version is materialized and fingerprinted at declaration, so an old plugin's own copy of
-  v1 computes the same fingerprint; no build step, no generated files, no hand-copied fingerprints. Edits compose in
+  2026-10-26: keyed members' versions are mapped per key), for event members `event`, `addEvent`, `removeEvent`
+  (decision "Events: fire-and-forget members"), and `addMembers({ state?, methods?, events? })`, a group of new
+  members at once, each added and typed as its single add would be (a group a plugin spreads into a new declaration,
+  such as p4's shared text, added to an existing one; decision "A group of members added at once"). Every version is materialized at declaration and fingerprinted at its first read (decision "A version's fingerprint
+  at its first read"), so an old plugin's own copy of v1 computes the same fingerprint; no build step, no generated files, no hand-copied fingerprints. Edits compose in
   order, each checked against the draft as it stands; at the end of a version its ticks are checked against its
   members (every name exists, no cycle) and the names against the history (a name is a member or a tick, never both).
 - **A member that becomes followed or plain** (`e.state("list", listOf(Note))`, `e.state("list", arr(Note))`;
@@ -5110,14 +5416,14 @@ Chord reports traces, events and metrics through `@earendil-works/pi-telemetry`;
   (entries dropped; a mapping's one per emit and version) and `chord.events.encodes` (value encodes), nothing measured
   or walked for them. The cost counters still
   count through the context of the work; a host with an adapter gives its links' and root scopes' work, when the app
-  passed a context without a span (`BACKGROUND_CONTEXT`, as the kit does), a span that records nothing but carries the
+  passed a context without a span (`BACKGROUND_CONTEXT`), a span that records nothing but carries the
   adapter's metrics (`countingOnly`), so they reach the adapter in an app too.
 - **Components:** `createHttp({ telemetry })` makes each routed request a `chord.http` root (method, route pattern,
   status; never the path), its scope's `ctx` under it; a W3C `traceparent` (with its `tracestate`) is extracted (as the
   carrier `{ traceparent, tracestate }`) only from a request a contributed relay verified, each header at most 256 and
   512 characters of printable ASCII (else ignored). A verified relay vouches for the proxy, not the browser behind it:
   an app's proxy must strip `traceparent` and `tracestate` from browsers' requests (or set its own), or a browser
-  chooses the trace its requests join. `startServer({ telemetry })` passes the store to its host and HTTP and serves
+  chooses the trace its requests join. An app passes its store to its host and HTTP and serves
   the ingest objects; workers and recording pages send it their spans (below). The SQLite store orders spans of one
   microsecond as their recorder started them (by start time, then id length and id).
 - **Span times (after slice 9):** a span's start is `telemetryNow()` (pi-telemetry): wall-clock milliseconds at
@@ -5133,12 +5439,12 @@ Chord reports traces, events and metrics through `@earendil-works/pi-telemetry`;
   writer of its file. Pages and workers record with Chord's in-memory `TelemetryRecorder` (the SQLite store records
   with it too: one carrier format, one bounded queue of settled spans and metric aggregates per 10 s) and send finished
   spans in batches over the link they already have to the server's `PageTelemetry` and `WorkerTelemetry`
-  (`ingest(batch)`), served by the kit when `startServer` has a telemetry store (`TelemetryContext` with the store's
+  (`ingest(batch)`), served by `telemetryIngestFacet` over the app's store (`TelemetryContext` with the store's
   `ingest`). A worker sends every second (and its last spans and partial metrics when it closes), written as they are,
   stamped with its host (`chord.host`: its address key, known from the principal its link stamps). A page records
   when `startPage({ telemetry: true })` and sends spans only, every 3 s and when hidden, if the app admits its
   principal (`telemetryIngestFacet({ admit(principal) })`, a refused page's hold fails `forbidden`: the per-page budget
-  bounds one page, not one principal, who may open many; the kit admits every signed-in page); the server treats it as
+  bounds one page, not one principal, who may open many); the server treats it as
   untrusted: the batch schema bounds everything (100 spans; names 128 characters; 32 attributes, keys 64, values 256
   characters or numbers or booleans; 16 events; 8 links; error messages 500; ids printable ASCII; no control
   characters anywhere), a span counts only when its id, trace and parent are under the page's own prefix
@@ -5154,9 +5460,9 @@ Chord reports traces, events and metrics through `@earendil-works/pi-telemetry`;
   `chord.principal`, its principal key (capped); a host's `principalAttributes(principal)` hook replaces them (none,
   the key, more: a user's name the app resolves; `{}` records nothing). Chord calls it for every span it records with
   a principal and never when nothing records (the NOOP adapter), so it is synchronous and cheap; Chord caches none of
-  its results, any caching is the hook's own; the kit passes `startServer`'s and `startWorker`'s to their hosts, and
-  the server stamps a page's spans with it for the link's principal. `Host` exposes `principalAttributes`,
-  `incarnation` and `address` for the kit and the page recorder.
+  its results, any caching is the hook's own; the ingest facet
+  stamps a page's spans with it for the link's principal. `Host` exposes `principalAttributes`,
+  `incarnation` and `address` for the app and the page recorder.
 - **Reading a shared file:** `openTelemetryStore(path)` (`@earendil-works/chord/telemetry-sqlite/node`) implements
   `TelemetryStore` only, on a read-only SQLite connection (`openNodeSqliteDatabase(path, { mode: "read-only" })`:
   deferred transactions, nothing configured or checkpointed): it never writes, creates or migrates the file, and
@@ -5165,8 +5471,7 @@ Chord reports traces, events and metrics through `@earendil-works/pi-telemetry`;
 ## 30. Cost model
 
 As little compute and memory as possible while staying correct; Delta was built for this (its own primitives are
-practically free: `diffRevisions` on shared subtrees 0.018 ms, `applyImmutable` per small change 0.004 ms). Measured
-before/after per hop: `apps/p2/docs/p3-reviews/v2-cost-model.md`.
+practically free: `diffRevisions` on shared subtrees 0.018 ms, `applyImmutable` per small change 0.004 ms).
 
 | Hop | Work |
 | --- | --- |
@@ -5177,7 +5482,7 @@ before/after per hop: `apps/p2/docs/p3-reviews/v2-cost-model.md`.
 | send | one encode per touched hold member per commit at its origin (the member's Delta encoder); while the window is full, per op one path key and one map lookup (leaf index), and one encode per waiting member per freed slot |
 | relay, per message | decode the envelope, swap the origin (one shallow copy), encode the envelope; parts copied once into the outgoing buffer, never parsed; per `bound`/`state` one FIFO entry; two bytes of origin per message upstream |
 | relay, per hold | the address's params checked once (route admission, `authorize`) |
-| receive | the compiled `MESSAGE` check on untrusted links; arguments validated once at the provider (compiled closed schema), params checked; one `ack` per `bound`/`state` message |
+| receive | the compiled `MESSAGE` check on untrusted links; arguments validated once at the provider (compiled closed schema), params checked; one `ack` per `bound`/`state` message; per served call its record, which is also its call-chain node and its handler's context |
 | heartbeat | one timestamp write per received message; one timer per host |
 | apply | `applyImmutable`, structure shared |
 | new hold | the value encoded once (unavoidable) |
@@ -5193,7 +5498,8 @@ before/after per hop: `apps/p2/docs/p3-reviews/v2-cost-model.md`.
 | `exists` | one index probe per row tested |
 | a join | the own rows the own condition admits, one key lookup each, a sort when the order uses a partner column (a team page of 300: 0.3 ms a run) |
 | a count | every row matching its condition, on each run |
-| an admitted object (slice 14) | its admission's references and derives; per change of a source one read of the decision (canonical JSON of an allowed value); one more attempt per changed value |
+| an admitted object (slice 14) | its admission's references and derives; per change of a source one read of the decision (canonical JSON of an allowed value); one more attempt per changed value; per call one `AbortController` and one map entry of its own until its answer settles, its link to its caller released then ("A call that committed answers"); per sealed attempt with spared calls one entry on its object until their answers settled |
+| a commit past the seal fence | one context lookup of its call chain; the walk up stops at the first call marked already (most commits run under no call or under one call) |
 | a route admission (slice 14) | one decision per (principal key, address) with holds; per denial a `release`, per allow after it one `ping` |
 | memory | one authoritative value per document per host; replicas and derived values share structure; one cached value per adapted member, object instance and version (while a reference of the version holds it); events: the host's list until the flush, per link and origin the ticket FIFO (one entry per `event` message in flight), per mapped version one mapping while bound |
 

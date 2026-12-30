@@ -9,7 +9,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
-import type { AssistantMessage, ImageContent, Message, Model, Usage } from "@earendil-works/pi-ai/compat";
+import {
+	type AssistantMessage,
+	type ImageContent,
+	isRetryableAssistantError,
+	type Message,
+	type Model,
+	type Usage,
+} from "@earendil-works/pi-ai/compat";
+import { compareProviders } from "@earendil-works/pi-ai/providers/preferred";
 import type {
 	AutocompleteItem,
 	AutocompleteProvider,
@@ -100,11 +108,11 @@ import { createCompactionSummaryMessage, createCustomMessage } from "../../core/
 import {
 	defaultModelPerProvider,
 	findExactModelReferenceMatch,
+	findProviderDefault,
 	resolveModelScopeFromModels,
 } from "../../core/model-resolver.ts";
 import { CredentialSynchronizationError } from "../../core/model-runtime.ts";
 import { DefaultPackageManager } from "../../core/package-manager.ts";
-import { compareProviders } from "../../core/preferred-providers.ts";
 import { findMatchingProviders } from "../../core/provider-matching.ts";
 import type { ResourceDiagnostic } from "../../core/resource-loader.ts";
 import {
@@ -126,13 +134,14 @@ import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
 import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
+import { getBranchSelection } from "../../core/virtual-models.ts";
 import { getChangelogPath, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../utils/changelog.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
 import { flushStdout } from "../../utils/flush-stdout.ts";
 import { parseGitUrl } from "../../utils/git.ts";
 import { ensurePngTranscoder } from "../../utils/image-convert.ts";
-import { getCwdRelativePath, pathsEqual, resolvePath, shortenHomePath } from "../../utils/paths.ts";
+import { getCwdRelativePath, pathsEqual, resolveLinkUrl, resolvePath, shortenHomePath } from "../../utils/paths.ts";
 import { killTrackedDetachedChildren } from "../../utils/shell.ts";
 import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { stripBom } from "../../utils/text.ts";
@@ -143,6 +152,7 @@ import { ArminComponent } from "./components/armin.ts";
 import { AssistantMessageComponent } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
+import { CompactedHistoryNoticeComponent } from "./components/compacted-history-notice.ts";
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomEntryComponent } from "./components/custom-entry.ts";
@@ -157,7 +167,10 @@ import { FooterComponent, formatTokens } from "./components/footer.ts";
 import { formatKeyText, keyDisplayText, keyHint, keyText, rawKeyHint } from "./components/keybinding-hints.ts";
 import { LoginDialogComponent } from "./components/login-dialog.ts";
 import { createMarkdownTransform } from "./components/markdown-transform.ts";
-import { createMermaidMarkdownTransformer } from "./components/mermaid.ts";
+import {
+	createMermaidMarkdownCodeBlockRendererFactory,
+	createMermaidMarkdownTransformer,
+} from "./components/mermaid.ts";
 import { ModelSelectorComponent } from "./components/model-selector.ts";
 import {
 	type AuthSelectorProvider,
@@ -185,7 +198,7 @@ import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
-import { editInExternalEditor } from "./external-editor.ts";
+import { editInExternalEditor, stopForExternalEditor } from "./external-editor.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchPenalty, getModelSearchText } from "./model-search.ts";
 import { ProgramResumeReporter } from "./program-resume-reporter.ts";
@@ -663,6 +676,14 @@ export class InteractiveMode {
 	private outputPad = 1;
 	private readonly mermaidMarkdownTransformer: MarkdownTransformer = createMermaidMarkdownTransformer({
 		getMode: () => this.settingsManager.getMermaidRenderingMode(),
+		theme,
+	});
+	private readonly mermaidMarkdownCodeBlockRendererFactory = createMermaidMarkdownCodeBlockRendererFactory({
+		getMode: () => this.settingsManager.getMermaidRenderingMode(),
+		getImageSettings: () => ({
+			showImages: this.settingsManager.getShowImages(),
+			imageWidthCells: this.settingsManager.getImageWidthCells(),
+		}),
 		theme,
 	});
 
@@ -1168,6 +1189,13 @@ export class InteractiveMode {
 
 		// An external SIGTSTP (kill -TSTP) restores the terminal like Ctrl+Z (#12272).
 		this.ui.setSuspendSignalHandler(() => this.handleCtrlZ());
+		// Before extensions initialize: a session_start dialog may be open when the theme file changes, and cached
+		// output (such as Box backgrounds) only follows a theme change through invalidate().
+		onThemeChange(() => {
+			this.ui.invalidate();
+			this.updateEditorBorderColor();
+			this.ui.requestRender();
+		});
 		// Start the UI before initializing extensions so session_start handlers can use interactive dialogs
 		this.ui.start();
 		this.isInitialized = true;
@@ -1205,8 +1233,8 @@ export class InteractiveMode {
 					hint("app.suspend", "to suspend"),
 					keyHint("tui.editor.deleteToLineEnd", "to delete to end"),
 					rawKeyHint(
-						`${keyText("app.thinking.cycleForward")}/${keyText("app.thinking.cycleBackward")}`,
-						"to cycle thinking level",
+						`${keyText("app.thinking.cycleBackward")}/${keyText("app.thinking.cycleForward")}`,
+						"to adjust thinking level",
 					),
 					rawKeyHint(
 						`${keyText("app.model.cycleForward")}/${keyText("app.model.cycleBackward")}`,
@@ -1280,13 +1308,6 @@ export class InteractiveMode {
 
 		// Render initial messages AFTER showing loaded resources
 		this.renderInitialMessages();
-
-		// Set up theme file watcher
-		onThemeChange(() => {
-			this.ui.invalidate();
-			this.updateEditorBorderColor();
-			this.ui.requestRender();
-		});
 
 		// Set up git branch watcher (uses provider instead of footer)
 		this.footerDataProvider.onBranchChange(() => {
@@ -1603,6 +1624,8 @@ export class InteractiveMode {
 		return {
 			...getMarkdownTheme(),
 			codeBlockIndent: this.settingsManager.getCodeBlockIndent(),
+			resolveLink: (href) => resolveLinkUrl(href, this.sessionManager.getCwd()),
+			showLinkUrls: this.settingsManager.getShowLinkUrls(),
 		};
 	}
 
@@ -2955,6 +2978,8 @@ export class InteractiveMode {
 	private showTopExtensionDialog(): void {
 		const top = this.extensionDialogs.at(-1);
 		const component = top?.component ?? this.editor;
+		// A covered dialog or the editor missed invalidations while unmounted, such as a theme change.
+		component.invalidate();
 		this.editorContainer.clear();
 		this.editorContainer.addChild(component);
 		this.ui.setFocus(component);
@@ -3678,6 +3703,8 @@ export class InteractiveMode {
 				if (event.entry.type === "custom") {
 					this.addCustomEntryToChat(event.entry);
 					this.ui.requestRender();
+				} else if (event.entry.type === "work_duration") {
+					this.addWorkDurationEntryToChat(event.entry);
 				} else if (event.entry.type === "usage") {
 					// Every usage entry changes the footer's totals; only cache warming has a transcript notice.
 					if (event.entry.kind === "cache_warm") this.addCacheWarmingUsage(event.entry);
@@ -3701,7 +3728,10 @@ export class InteractiveMode {
 					const compactionIndex = branch.findIndex((entry) => entry.id === event.entry.id);
 					const entriesAfterCompaction = new Set(branch.slice(compactionIndex + 1).map((entry) => entry.id));
 					const retainedEntries = entries.slice(1);
-					this.renderSessionEntries(retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)));
+					this.renderKeptEntriesBelowNotice(
+						retainedEntries.filter((entry) => !entriesAfterCompaction.has(entry.id)),
+						event.entry.tokensBefore,
+					);
 					this.addMessageToChat(
 						createCompactionSummaryMessage(event.entry.summary, event.entry.tokensBefore, event.entry.timestamp),
 					);
@@ -3746,6 +3776,9 @@ export class InteractiveMode {
 						this.hiddenThinkingLabel,
 						this.outputPad,
 						this.getMarkdownTransformers(),
+						undefined,
+						undefined,
+						this.mermaidMarkdownCodeBlockRendererFactory,
 					);
 					this.streamingMessage = event.message;
 					this.chatContainer.addChild(this.streamingComponent);
@@ -3816,6 +3849,13 @@ export class InteractiveMode {
 							});
 						}
 						this.pendingTools.clear();
+						if (
+							this.streamingMessage.stopReason === "error" &&
+							!isRetryableAssistantError(this.streamingMessage) &&
+							!/\b(?:abort(?:ed)?|cancel(?:l?ed)?)\b/i.test(this.streamingMessage.errorMessage ?? "")
+						) {
+							this.maybeShowInstallChangeWarning();
+						}
 					} else {
 						// Args are now complete - trigger diff computation for edit tools
 						for (const [, component] of this.pendingTools.entries()) {
@@ -3946,7 +3986,7 @@ export class InteractiveMode {
 					}
 					this.chatContainer.clear();
 					// The latest compaction is prepended for model context; append it below at its chronological position.
-					this.renderSessionEntries(entries.slice(1));
+					this.renderKeptEntriesBelowNotice(entries.slice(1), event.result.tokensBefore);
 					this.addMessageToChat(
 						createCompactionSummaryMessage(
 							event.result.summary,
@@ -4214,6 +4254,7 @@ export class InteractiveMode {
 								this.getMarkdownTransformers(),
 								options?.messageId,
 								options?.timestamp,
+								this.mermaidMarkdownCodeBlockRendererFactory,
 							);
 							this.chatContainer.addChild(userComponent);
 						}
@@ -4225,6 +4266,7 @@ export class InteractiveMode {
 							this.getMarkdownTransformers(),
 							options?.messageId,
 							options?.timestamp,
+							this.mermaidMarkdownCodeBlockRendererFactory,
 						);
 						this.chatContainer.addChild(userComponent);
 					}
@@ -4244,6 +4286,7 @@ export class InteractiveMode {
 					this.getMarkdownTransformers(),
 					options?.messageId,
 					options?.timestamp,
+					this.mermaidMarkdownCodeBlockRendererFactory,
 				);
 				this.chatContainer.addChild(assistantComponent);
 				break;
@@ -4283,14 +4326,6 @@ export class InteractiveMode {
 				} else {
 					this.addWorkDurationEntryToChat(item);
 				}
-				continue;
-			}
-			if (isUsageSessionEntry(item)) {
-				this.addCacheWarmingUsage(item);
-				continue;
-			}
-			if (isCompactionCostNotice(item)) {
-				this.addCompactionCostNotice(item);
 				continue;
 			}
 			if (isUsageSessionEntry(item)) {
@@ -4388,7 +4423,11 @@ export class InteractiveMode {
 		if (this.renderer instanceof TuiAltScreen) this.renderer.resetTextSelection();
 		const messageMeta = new Map<AgentMessage, { id: string; timestamp: string }>();
 		const items = entries.flatMap((entry): RenderSessionItem[] => {
-			if (entry.type === "custom" || (entry.type === "usage" && entry.kind === "cache_warm")) {
+			if (
+				entry.type === "custom" ||
+				entry.type === "work_duration" ||
+				(entry.type === "usage" && entry.kind === "cache_warm")
+			) {
 				return [entry];
 			}
 			const messages = sessionEntryToContextMessages(entry);
@@ -4417,6 +4456,25 @@ export class InteractiveMode {
 		this.cacheWarmingNotice = { component, total, note: entry.note };
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(component);
+	}
+
+	/**
+	 * Render the entries a live compaction kept, under a notice that earlier messages are gone.
+	 * The caller draws the summary below them, so without the notice the top of the chat would
+	 * not say history is missing. A full render needs no notice: the summary itself comes first.
+	 */
+	private renderKeptEntriesBelowNotice(entries: SessionEntry[], tokensBefore: number): void {
+		const spacer = new Spacer(1);
+		const notice = new CompactedHistoryNoticeComponent(tokensBefore, this.outputPad);
+		this.chatContainer.addChild(spacer);
+		this.chatContainer.addChild(notice);
+		this.renderSessionEntries(entries);
+		// Kept entries can render nothing (none kept, or only context edits): the summary then
+		// comes right after, and the notice would only repeat it.
+		if (this.chatContainer.children.at(-1) === notice) {
+			this.chatContainer.removeChild(spacer);
+			this.chatContainer.removeChild(notice);
+		}
 	}
 
 	/**
@@ -4675,10 +4733,6 @@ export class InteractiveMode {
 	 * and is a real crash (#12317).
 	 */
 	private uncaughtCrash(error: Error): never {
-		// A dead terminal is not a pi crash. Do not try to restore it or record it.
-		if (isDeadTerminalError(error)) {
-			this.emergencyTerminalExit();
-		}
 		if (this.isShuttingDown) {
 			process.exit(1);
 		}
@@ -4920,8 +4974,10 @@ export class InteractiveMode {
 	private async handleOpenExternalEditor(): Promise<void> {
 		const editorCmd = this.settingsManager.getExternalEditorCommand();
 		const content = this.editor.getExpandedText?.() ?? this.editor.getText();
-		this.ui.stop();
 		try {
+			// The fullscreen transcript dump replaces the main screen saved when switching modes.
+			if (this.ui.mode === "fullscreen") this.mainScreenRenderState = undefined;
+			stopForExternalEditor(this.ui);
 			const result = await editInExternalEditor({
 				command: editorCmd,
 				content,
@@ -5219,6 +5275,8 @@ export class InteractiveMode {
 			if (this.activeSelectorToken !== token) return;
 			this.activeSelectorToken = undefined;
 			this.activeSelectorDispose = undefined;
+			// The editor missed invalidations while the selector replaced it, such as a theme change.
+			this.editor.invalidate();
 			this.editorContainer.clear();
 			this.editorContainer.addChild(this.editor);
 			this.ui.setFocus(this.editor);
@@ -5264,6 +5322,7 @@ export class InteractiveMode {
 					availableThemes: getAvailableThemes(),
 					hideThinkingBlock: this.hideThinkingBlock,
 					mermaidRenderingMode: this.settingsManager.getMermaidRenderingMode(),
+					showLinkUrls: this.settingsManager.getShowLinkUrls(),
 					collapseChangelog: this.settingsManager.getCollapseChangelog(),
 					doubleEscapeAction: this.settingsManager.getDoubleEscapeAction(),
 					treeFilterMode: this.settingsManager.getTreeFilterMode(),
@@ -5372,6 +5431,11 @@ export class InteractiveMode {
 						this.settingsManager.setMermaidRenderingMode(mode);
 						this.chatContainer.invalidate();
 						this.ui.requestRender();
+					},
+					onShowLinkUrlsChange: (show) => {
+						this.settingsManager.setShowLinkUrls(show);
+						// Rendered messages hold the Markdown theme they were created with.
+						this.rebuildChatFromMessages();
 					},
 					onCollapseChangelogChange: (collapsed) => {
 						this.settingsManager.setCollapseChangelog(collapsed);
@@ -6083,8 +6147,16 @@ export class InteractiveMode {
 	}
 
 	private async handleRefreshCommand(): Promise<void> {
-		if (this.session.isStreaming || this.session.isBashRunning || this.session.isCompacting) {
-			this.showWarning("Wait for the current operation to finish before refreshing the session.");
+		if (this.session.isStreaming) {
+			this.showWarning("Wait for the current response to finish before refreshing the session.");
+			return;
+		}
+		if (this.session.isBashRunning) {
+			this.showWarning("Wait for the current bash command to finish before refreshing the session.");
+			return;
+		}
+		if (this.session.isCompacting) {
+			this.showWarning("Wait for compaction to finish before refreshing the session.");
 			return;
 		}
 		const sessionFile = this.sessionManager.getSessionFile();
@@ -6093,13 +6165,6 @@ export class InteractiveMode {
 			return;
 		}
 		await this.handleResumeSession(sessionFile, undefined, "Refreshed session from disk");
-	}
-
-	private emergencyTerminalExit(): never {
-		this.isShuttingDown = true;
-		this.unregisterSignalHandlers();
-		killTrackedDetachedChildren();
-		process.exit(129);
 	}
 
 	private async handleResumeSession(
@@ -6425,14 +6490,18 @@ export class InteractiveMode {
 		const session = this.session;
 		// Matches LLAMA_PROVIDER_ID from extensions/llama/provider.ts; kept inline to avoid coupling interactive mode to the built-in extension.
 		const isLlamaCpp = providerId === "llama.cpp";
-		// Dynamic catalogs may be empty until the first authenticated network refresh.
+		// The bundled catalog cannot tell us which model this account recommends.
+		const provider = session.modelRuntime.getProvider(providerId);
+		const accountDefault = !!provider?.getDefaultModelId;
+		const defaultModelId = hasDefaultModelProvider(providerId) ? defaultModelPerProvider[providerId] : undefined;
 		const deferSelection =
 			isUnknownModel(previousModel) &&
 			(isLlamaCpp ||
-				(hasDefaultModelProvider(providerId) &&
+				(accountDefault && provider.refreshModels !== undefined) ||
+				(defaultModelId !== undefined &&
 					!session.modelRuntime
 						.getAvailableSnapshot()
-						.some((model) => model.provider === providerId && model.id === defaultModelPerProvider[providerId])));
+						.some((model) => model.provider === providerId && model.id === defaultModelId)));
 		const finishAuthentication = async () => {
 			let selectedModel: Model<any> | undefined;
 			let selectionStatus: string | undefined;
@@ -6444,18 +6513,29 @@ export class InteractiveMode {
 					const guidance = llamaCppPostLoginGuidance(actionLabel, providerModels.length);
 					selectionStatus = guidance.status;
 					selectionError = guidance.error;
-				} else if (!hasDefaultModelProvider(providerId)) {
+				} else if (!defaultModelId && !accountDefault) {
 					selectionError = `${actionLabel}, but no default model is configured for provider "${providerId}". Use /model to select a model.`;
 				} else if (providerModels.length === 0) {
 					selectionError = `${actionLabel}, but no models are available for that provider. Use /model to select a model.`;
 				} else {
-					const defaultModelId = defaultModelPerProvider[providerId];
-					selectedModel = providerModels.find((model) => model.id === defaultModelId) ?? undefined;
+					if (accountDefault) {
+						const previous = getBranchSelection(session.sessionManager.getBranch(), (provider, id) =>
+							session.modelRuntime.getModel(provider, id),
+						);
+						const find = (provider: string | undefined, id: string | undefined) =>
+							provider === providerId ? providerModels.find((model) => model.id === id) : undefined;
+						selectedModel =
+							find(previous?.provider, previous?.modelId) ??
+							find(session.settingsManager.getDefaultProvider(), session.settingsManager.getDefaultModel());
+					}
+					selectedModel ??= findProviderDefault(session.modelRuntime, providerId, providerModels);
+					if (!selectedModel && accountDefault) selectedModel = providerModels[0];
 					if (!selectedModel) {
 						selectionError = `${actionLabel}, but its default model "${defaultModelId}" is not available. Use /model to select a model.`;
 					} else {
 						try {
-							await this.session.setModel(selectedModel, { persist: true });
+							// An account recommendation isn't a user preference.
+							await this.session.setModel(selectedModel, { persist: !accountDefault });
 						} catch (error: unknown) {
 							selectedModel = undefined;
 							const errorMessage = error instanceof Error ? error.message : String(error);
@@ -6494,13 +6574,15 @@ export class InteractiveMode {
 		void session.modelRuntime
 			.refresh({ providers: [providerId], signal: controller.signal })
 			.then(async (result) => {
+				// A session replacement retires the runtime and aborts its refresh; that is not a timeout.
+				if (this.session !== session) return;
 				if (result.aborted) {
 					this.showWarning(`${actionLabel}, but its model catalog refresh timed out; using cached models.`);
 				} else if (result.errors.size > 0) {
 					this.showWarning(`${actionLabel}, but its model catalog could not be refreshed; using cached models.`);
 				}
-				// Do not replace a model or session selected while the refresh was running.
-				if (deferSelection && this.session === session && session.model === previousModel) {
+				// Do not replace a model selected while the refresh was running.
+				if (deferSelection && session.model === previousModel) {
 					await finishAuthentication();
 				}
 				this.updateAvailableProviderCount();
@@ -6508,6 +6590,7 @@ export class InteractiveMode {
 				this.ui.requestRender();
 			})
 			.catch((error: unknown) => {
+				if (this.session !== session) return;
 				this.showWarning(
 					`${actionLabel}, but its model catalog could not be refreshed: ${error instanceof Error ? error.message : String(error)}`,
 				);

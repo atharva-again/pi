@@ -51,8 +51,12 @@ plugins/acme-suite/           several plugins, one package.json
 - **Dependencies:** a plugin's are those of the nearest `package.json` at or above its facet files inside its
   repository: the repository's, or its own folder's in npm workspaces (the workspace top lists it in `workspaces`). They
   are installed once per such `package.json` (at the workspace top for a workspace, `workspaces` matched as npm does),
-  so plugins sharing one share one install; an edit of it (or of the workspace top's) asks for the install. `"chord": {
-  "external": ["better-sqlite3"] }` keeps named packages external in Node facets (native addons). A plugin without a
+  so plugins sharing one share one install; an edit of it (or of the workspace top's) asks for the install. The app
+  runs it (`plugins.installDependencies(name, ctx)`), or you run `npm install` there yourself and the app accepts it
+  (`plugins.acceptInstall(accept, ctx)`, its judge deciding per install top): the next apply rebuilds the plugins
+  sharing it from `node_modules` as it is then.
+  `"chord": { "external": ["better-sqlite3"] }` keeps named packages external in Node facets (native addons); Node
+  keeps the version it loaded first, so a new version of one runs only in a new process. A plugin without a
   `package.json` above it has no dependencies.
 - **Files of the root outside any plugin** (a repository's `shared/`) are plain files: a plugin that imports one gets a
   copy, rebuilt when it changes. A repository linked into the root from elsewhere counts as the root's.
@@ -406,12 +410,14 @@ host.serve(Transcript, (params, principal, { mode, granted }, self) => ({
   names your plugin stored at an older version. Another value
   rebuilds the person's object; an equal one changes nothing. What a list shows is not in it: a list's condition is
   an argument of its named query.
-- A denial shows `failed { denied }`; running calls reject `forbidden/revoked`, later ones `forbidden`. Sync reads
-  keep the last state (values, `ref.granted` and its given members), as they do once a reference ended (released, its
-  object ended, gone, its host closed): one gone thing never fails a whole render or turn. Watch `ref.state` to let go
-  of it, and never act on a grant alone for work that is not a call on the reference (a flag tick): wait out `loading`
-  and act only while the reference is `live` and grants the tick. An object that had failed shows the denial too;
-  when the person is allowed again it is retried.
+- A denial shows `failed { denied }`; running calls reject `forbidden/revoked` (except one whose write already
+  committed: it answers with its result), later ones `forbidden`. After a write that may take your own access, answer
+  without waiting on your own object (design §6, "A call that committed answers"). Sync reads keep the last state
+  (values, `ref.granted` and its given members), as they do once a reference ended (released, its object ended, gone,
+  its host closed): one gone thing never fails a whole render or turn. Watch `ref.state` to let go of it, and never act
+  on a grant alone for work that is not a call on the reference (a flag tick): wait out `loading` and act only while the
+  reference is `live` and grants the tick. An object that had failed shows the denial too; when the person is allowed
+  again it is retried.
 - **In a component, read the reference with `useLive(ref)`** (a terminal: `scope.live(ref)`) and ask for the right
   you need: `ref?.say && <Send />`, `useWatch(ref?.history)`, `ref?.granted.has("export")`. `useLive` gives the
   reference while it is live (and while it rebinds after it was), `undefined` otherwise, and re-renders when the
@@ -421,13 +427,13 @@ host.serve(Transcript, (params, principal, { mode, granted }, self) => ({
 - **The objects an admission reads `accept` their previous version.** A reader whose version is refused is sealed
   until its own code follows (a rollout's gap). While such an object only restarts, the last decision is kept.
 - The principal is identity only. Plugins never branch on principal kinds beyond "a person"; they read the value.
-- A route's `admit` (the app's base code, `createWorkers`' `admit`) decides who reaches a worker at all; it reads
+- A route's `admit` (the app's base code) decides who reaches a worker at all; it reads
   only contracts the app's API owns.
 
 ## Reports from a worker
 
 A server object a worker reports to needs no check against a worker that is gone. When a worker exits, the app's
-workers component closes its link first (a report not handled yet is dropped, a running one is aborted: its
+worker runner closes its link first (a report not handled yet is dropped, a running one is aborted: its
 transaction under `ctx` does not commit), waits for the commits already queued, and only then shows the exit in its
 state and starts a successor. Write the report inside the call, under its `ctx`. For data you keep across runs of a
 worker (the last report of each), store `ctx.incarnation` with it and compare with the incarnation in the workers'
@@ -463,6 +469,12 @@ Refused at build, each with the file, line and rule:
 - A Node builtin in a browser build; `import.meta`, `__dirname`, `__filename`, a literal `import("x")`, top-level
   `await` (read files through `pluginFile`).
 - In a single-file plugin, anything but host packages.
+- A name a host package doesn't export (`import { defineFacet } from "@acme/app/v3/web"` where `defineFacet` is
+  `@acme/app/v3`'s): `No matching export in "@acme/app/v3/web" for import "defineFacet"`. Checked when the app gives
+  its host packages' names (`hostExports`), for an ES import of a host package that is an ES module, as the app's
+  hosts load it. Not checked: a CommonJS package (React) or one re-exporting CommonJS (their names are known only
+  when they run), a `require(…)`, a namespace import's property (`api.absent()`), and a TypeScript file's
+  `export { x } from` a host package (esbuild takes it for a possible type).
 
 File names carry no rule: a `contract.web.tsx` is a convention for what only web facets use, and the API's per-kind
 modules are what keeps one kind's code out of another's facets. Contract files mention native things (React
@@ -543,7 +555,7 @@ or keeps its old code (at a reload), reported with the error.
   prefixed with the plugin's name: `usePageState("stats.draft", "")` instead of `useState("")` (from the app's web
   API); in a terminal facet `scope.pageState("stats.draft", "")` on the `TuiScope` it was given. Any value, never sent
   anywhere, gone with the page.
-- A theme is data: contribute a `Theme` (`{ id, name, mode, colors, web?, tui? }`) to the kit's `Themes` registry,
+- A theme is data: contribute a `Theme` (`{ id, name, mode, colors, web?, tui? }`) to Chord's `Themes` registry,
   from a web facet and a terminal facet to reach both. Users pick one dark and one light theme.
 
 ## Messages
@@ -593,6 +605,11 @@ export const messages = defineMessages("bob.stats", {
   `installPlugin(source, root, kinds, ctx, options)` takes them. Refused: a root that is one repository (its
   `package.json` lists its plugins), a repository discovery reports a problem in (plugins overlapping through a link
   included), a plugin path the app has already, an existing directory, a ref or name starting with `-`.
+- The standalone `fetchPlugin(source, dir, ctx, { npmCommand, maxUnpackedBytes })` from `@earendil-works/chord/plugins`
+  is the fetch alone: the repository written into `dir` (a new folder), nothing discovered, named or installed, an npm
+  package refused before extraction when it unpacks to more than `maxUnpackedBytes` (its archive's bytes decompressed,
+  headers included). An app that shows a repository before trusting it checks the folder, then installs its dependencies
+  with `installDependencies` once the person agreed.
 - Removing is deleting the directory. To update, install another ref (a new directory) or delete and install again.
 
 ## Testing a plugin alone
