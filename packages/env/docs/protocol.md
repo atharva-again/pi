@@ -8,6 +8,10 @@ client's text head `{"type":"pi-env","token":"<hex>"}` takes the place of `--tok
 stdin and the agent's binary messages are stdout (message boundaries carry no meaning), and the end of the channel is
 the end of stdin. Everything below applies unchanged; only sessions of the agent have the `forwards` operations.
 
+`pi-env http --token <hex>` speaks the same protocol (sync line, frames, cancellation, liveness) with only `hello` and
+its `http` and `httpCredit` operations, for HTTP requests from the machine; a client starts it with `process`
+([http.md](http.md)).
+
 ## Sync
 
 Shell startup files may print to stdout before the daemon runs. The daemon's first output is the line
@@ -35,7 +39,7 @@ does not parse gets an `EINVAL` error; framing errors end the connection.
 | 1 | request | client → daemon | `json.op` names the operation |
 | 2 | result | daemon → client | success of request `id`; the request is finished |
 | 3 | error | daemon → client | failure of request `id`; the request is finished |
-| 4 | event | daemon → client | progress of a running request (`exec`, `pty` and `process` output, `watch` changes), not finishing it |
+| 4 | event | daemon → client | progress of a running request (`exec`, `pty`, `ptyAttach` and `process` output, `watch` changes), not finishing it |
 | 5 | cancel | client → daemon | cancel request `id`; see below |
 | 6 | ping | both | liveness; the receiver ignores it |
 
@@ -53,13 +57,14 @@ A cancel names one request. The daemon registers each request before running it,
 request is never lost. `exec`, `pty` and `process` kill the command's process group and finish with `aborted`; `{ mode: "kill" }` kills
 without aborting, so the command finishes with the killed process's status, as `cleanup()` does. `scanLines` stops
 between chunks and `listFiles` between entries, with `aborted`. `watch` stops and finishes with `{}`. Other operations
-are short and finish normally.
+are short and finish normally. Cancelling `ptyAttach` or a `pty` with `keep`, in either mode, only detaches: the
+request finishes with `aborted` and the program keeps running.
 
 ## Scheduling
 
 File operations run on a fixed pool of worker threads; `exec`, `pty`, `process` and `watch` run on their own threads.
 `ptyWrite`, `ptyResize`, `ptyForeground`, `processWrite` and `processCloseStdin` are answered in arrival order by the
-thread that reads frames, so keystrokes and protocol messages never swap. Chunk writes to one handle run in arrival order. Results, errors, pings and `watch` events are sent before queued
+thread that reads frames, so keystrokes and protocol messages never swap. Chunk writes to one handle run in arrival order; staged chunks carry their offset instead. Results, errors, pings and `watch` events are sent before queued
 command output, and results with payloads above 64 KiB queue behind output too, so a slow link delays bulk data, not
 replies. Output of a command without an output window waits while more than 4 MiB of output is unsent, which slows the
 command as a full pipe would.
@@ -68,21 +73,27 @@ command as a full pipe would.
 
 Each side sends `ping` every 5 seconds. The daemon kills every process group it started and exits after 30 seconds
 without receiving any bytes, when stdin ends, or on `SIGTERM`, `SIGINT` or `SIGHUP`. A dropped connection or a
-stopped daemon therefore stops remote commands. On Windows, a terminated daemon cannot clean up: a job object kills
-each command's own process, but not processes that one started, except for `process` programs, whose own job object
-holds what they start (see `process` for the gap right after the start). The client fails requests of a lost
+stopped daemon therefore stops remote commands, except kept terminals, whose attachments only detach. On Windows, a terminated daemon cannot clean up, but the job
+objects of running `exec` commands, `process` programs and `pty` terminals (not kept ones) end with it, with everything
+these started; a packaged
+app's children (other than those of the Store's PowerShell and of WinGet) leave every job and keep running, as does a
+command that runs without a job. The client fails requests of a lost
 connection with `{ code: "unknown", lost: true }` and starts a new daemon on the next request; handles belong to the
 daemon that opened them, so requests on them fail instead of reaching the new one.
 
 ## Operations
 
-`hello { protocol }` → `{ protocol, version, os, arch, home, tmpdir, cwd, driveCwds, pid, features }`. The first
-request. `version` is the npm package version the daemon shipped with; `os` and `arch` are Rust's `std::env::consts`
-values (`linux`, `android`, `macos`, `windows`; `x86_64`, `aarch64`), which the client's `nodePlatform` maps to Node's
-names; `tmpdir` follows the remote Node's `os.tmpdir()` rules; `cwd` and `driveCwds` (Windows' `=C:` variables) are
-what Node's `path.resolve` falls back to for drive-relative paths. `features` lists operations added to protocol 1
-after its first release (`listFiles`, `process`, `fsyncdir`); older daemons omit the field and refuse those operations as unknown, so clients
-check it first. Sessions of `pi-env agent` also list `forwards`; `serve` never does.
+`hello { protocol }` → `{ protocol, version, os, arch, home, dataHome, tmpdir, cwd, driveCwds, pid, exe, features }`.
+The first request. `version` is the npm package version the daemon shipped with; `os` and `arch` are Rust's
+`std::env::consts` values (`linux`, `android`, `macos`, `windows`; `x86_64`, `aarch64`), which the client's
+`nodePlatform` maps to Node's names; `dataHome` is `LOCALAPPDATA` on Windows (left out elsewhere and when unset), which
+places Pi's folders there ([paths.md](paths.md)); `tmpdir` follows the remote Node's `os.tmpdir()` rules; `cwd` and
+`driveCwds` (Windows' `=C:` variables) are what Node's `path.resolve` falls back to for drive-relative paths. `exe` is
+the full path of the running binary, which a client runs to start its other modes (`pi-env http`); older daemons omit
+it, and so does a system that cannot tell. `features` lists operations added to protocol 1 after its first release
+(`listFiles`, `process`, `fsyncdir`, `search`, `pty`, `keptPty`, `stagedWrite`); older daemons omit the field and refuse those operations as
+unknown, so clients check it first. `pty` marks a daemon that runs terminals on every system: Unix daemons always did,
+Windows daemons before it answered `pty` with `ENOTSUP`. Sessions of `pi-env agent` also list `forwards`; `serve` never does.
 
 File operations take `{ path }` (and the listed fields) and return `{}` unless noted:
 
@@ -92,6 +103,9 @@ File operations take `{ path }` (and the listed fields) and return `{}` unless n
 | `realpath` | | `{ path }` |
 | `write` | `append`, `parents?` (default true), `keep?`, payload | creates missing parents like Node's recursive `mkdir`, opens like `writeFile` (`w`) or `appendFile` (`a`), writes the payload; with `keep`, `{ handle }` for `writeChunk` |
 | `writeChunk` | `handle`, payload | appends to a kept write handle; after a failed chunk, later chunks fail with `EBADF` |
+| `write` with `stage` | `size`, `parents?`, payload | feature `stagedWrite`: `{ handle }` of a staged write of `size` bytes, the payload at its start; nothing on disk changes until `commit`. The daemon holds the whole content in memory meanwhile; a size it cannot reserve fails with `ENOMEM`. Closing the handle or losing the connection drops it |
+| `stageChunk` | `handle`, `offset`, payload | places the payload at `offset` of a staged write; chunks may arrive in any order; one outside `size` or over an earlier chunk fails with `EINVAL` |
+| `commit` | `handle` | writes a staged write's content like `write` (`w`) and drops the handle, also on failure; fails with `EINVAL` before touching the file if bytes are missing |
 | `truncate` | `size` | |
 | `fsync` | | |
 | `fsyncdir` | | feature `fsyncdir`: flushes the directory's list of names (`flushDir`); a path that is no directory fails with `ENOTDIR` |
@@ -120,6 +134,28 @@ listing stops with `truncated: true` at the first entry beyond `maxEntries` (def
 payload (default 4 MiB, at most the frame limit less 64 KiB), or after `timeoutMs` (default 10 000). A missing `path`
 fails with `ENOENT`, a file with `ENOTDIR`.
 
+`searchOpen { path, gitignore?, exclude?, defer?, maxEntries? }` starts a fuzzy search below the directory `path`
+(feature `search`) and returns `{ handle }` at once; `close { handle }` ends it. The search walks `path` in the
+background into memory, never following symbolic links (they count as files), with `.git`, the names in `exclude` and
+(`gitignore`, default true) what git ignores left out as for `listFiles`; hidden entries are included. Directories
+named in `defer` (a `*.ext` entry matches a suffix), and on macOS those with the hidden flag, are listed but read only
+once a query names them. The walk reads cheapest directories first: by depth, a directory named with a leading `.`
+counting three levels deeper. It ends at `maxEntries` entries (default 500 000) with `truncated`.
+
+`searchQuery { handle, query, limit? }` returns `{ matches: [{ path, dir, marks? }], scanned, complete, truncated }`: the best
+`limit` (default 20, at most 200) of the entries found so far, best first, `path` relative to the searched directory
+with `/` separators; `scanned` entries found so far, `complete` while nothing is left to read. The part of a query
+before its last `/` is resolved segment by segment against found directories (each exactly, else in any case); the
+rest of the query is matched below the deepest one found, whose part of the tree the walk reads first (a deferred one
+it reads now); an empty rest lists the directory's own entries, directories first, hidden names last.
+Matching is nucleo's (fzf's syntax: words separated by spaces, `'exact`, `^prefix`, `suffix$`, `!not`), on paths;
+for one plain word without `/`, entries named as the word (also before an extension) come first, the shallowest folder
+of the word's name among them, then files whose name matches well. An entry whose parent's path holds every word
+ranks by its own name only. Ties go to the cheaper entry, then the name. `marks` lists the UTF-16 offsets into `path`
+of the characters the query matched, ascending, for highlighting: the directory the query named, then the rest's match
+in the entry's name when its name ranked it, else in its path. A handle that is no search fails with
+`EBADF`.
+
 `info` is `{ name, kind, size, mtimeSec, mtimeNsec, dev, ino }` with `kind` one of `file`, `directory`, `symlink`, `other`.
 `readdir` entries are `{ name, raw?, info }` or `{ name, raw?, error }` when the entry's `lstat` failed. Names are
 decoded as UTF-8 with replacement characters, and lstat'ed under that name, as Node does; `raw` holds the original
@@ -132,7 +168,8 @@ payload. With `window { maxBytes, maxLines, minIntervalMs, bytesPerSecond }`, ou
 caller's commits, at most one output frame per command is unsent, and output followed by more than the window is
 replaced by `skipped { bytes, newlines, endsWithNewline }` on the next event, which carries all output after it
 (`ShellOutputInfo.skipped`). The result is `{ exitCode, spillPath? }`; failures are errors with codes `timeout` or
-`aborted` (carrying `spillPath`), `shell_unavailable`, `spawn_error`, or `unknown` (spill failure).
+`aborted` (carrying `spillPath`, and `exitCode` and `exitedAfterMs` when the process had exited before, so only what it
+left running still wrote to its pipes), `shell_unavailable`, `spawn_error`, or `unknown` (spill failure).
 
 `watch { targets, mode?, pollIntervalMs?, maxDirectories? }` runs Durable's `NodeFileWatcher` in the daemon. `targets`
 are `{ path, recursive, exclude: { hidden, names } }`. Once coverage is established, an event `{ kind: "ready", mode }`
@@ -146,31 +183,134 @@ Failing to establish coverage is an error of the request.
 environment is built as for `exec`; set `TERM` in `env`. Once the program runs, an event `{ kind: "started", pid }`
 comes first; then `{ kind: "output" }` events carry the terminal's raw output bytes as payload (not decoded, unlike
 `exec`). Output waits while more than 4 MiB of output is unsent, like a full pipe. After the program exits, output is
-collected until the terminal closes or 100 ms pass without output. The result is `{ exitCode }`. Not supported on
-Windows yet (`ENOTSUP`).
+collected until the terminal closes or 100 ms pass without output; what is left in its session is killed. The result
+is `{ exitCode }`.
+
+On Windows (feature `pty`) the terminal is a pseudo-console of Microsoft's console host, bundled with the daemon
+(`OpenConsole.exe` and `conpty.dll` from the NuGet package `Microsoft.Windows.Console.ConPTY`, written on first use to
+`conpty-<hash>` in the Tools folder, docs/paths.md), not Windows' own `conhost.exe`, which re-renders the output: it
+clears the screen, rewrites links and breaks long lines. The program's escape sequences pass through as written, with
+`\n` sent as `\r\n` as a Unix terminal does; the console adds a few of its own: at the start `CSI 1 t`, a primary
+device attributes request (`CSI c`, which it does not wait for), focus reporting (`CSI ? 1004 h`) and win32-input-mode
+(`CSI ? 9001 h`), and it turns the two modes off at the end. Input is read as VT (keys, `\r` for Enter), not as raw
+bytes: a console's input is keyboard events. The program runs in a job object of its own, as an `exec` command does
+(where none can be set up, it runs without one, and only its descendants found from it are killed); when it exits,
+what is left in the job is killed before the exit is reported. The size change of `ptyResize` reaches the program as a
+console buffer size event, not `SIGWINCH`. Without `argv`, it runs OpenSSH's `DefaultShell` (the registry
+value `HKLM\SOFTWARE\OpenSSH\DefaultShell`) if set, else `pwsh.exe` found on `PATH`, else Windows PowerShell, else
+`ComSpec`; without arguments, since Windows has no login shells. `argv` is found as an `exec` argv command is (batch
+files are refused: start them through `cmd.exe`). The console needs Windows 10 1809 or later.
 
 While a `pty` request runs, `ptyWrite { target }` writes its payload to the terminal's input, and
 `ptyResize { target, cols, rows }` changes its size (the program gets `SIGWINCH`); `target` is the id of the `pty`
 request. Both return `{}` at once; input is queued and written in order, waiting while the program does not read it.
 Once the terminal has ended, they fail with `EBADF`.
 
-`ptyForeground { target }` reports the terminal's foreground process group when it is not the program's own:
-`{ foreground: { pid, name } }`, where `pid` is the group's id and `name` its leader's process name (`null` if unknown),
-or `{ foreground: null }` while the program itself is in front. For a shell this tells a running job (an editor, a
-build) from the prompt; background jobs are not reported. It fails with `EBADF` once the terminal has ended.
+`ptyForeground { target }` reports what is in the terminal's foreground: `{ kind: "program" }` while the program itself
+is in front, `{ kind: "job", pid, name }` for another process group, where `pid` is the group's id and `name` its
+leader's process name (`null` if unknown), or `{ kind: "unknown" }`. For a shell this tells a running job (an editor, a
+build) from the prompt; background jobs are not reported. It fails with `EBADF` once the terminal has ended. Windows has
+no process groups, so a Windows daemon can't tell a job from the prompt: it always answers `{ kind: "unknown" }`, and a
+client treats the terminal as possibly busy (asks before killing it).
+
+## Kept terminals
+
+With feature `keptPty` (a Windows daemon released before Windows' kept terminals omits it and answers these operations
+with `ENOTSUP`), a terminal's program can outlive the connection, as under `dtach` or `abduco`: the machine keeps it, not the connection.
+A later connection, after the client restarted or SSH dropped, finds it, reattaches and gets the output it missed.
+
+`pty { ..., keep: { scope, tag? } }` runs the program under a **holder**, a process of the daemon's binary
+(`pi-env hold`) started outside the daemon's groups: on Unix in a session of its own with stdio on `/dev/null`, on
+Windows without a console, out of the job the daemon runs in where that job allows it (Node's job for its children
+does), in no job of the daemon's, and with its stdio closed once it runs. The daemon's exit, a hangup and the daemon's
+killing of what it started do not reach it. The holder owns the pseudo-terminal and the program, started as for `pty`
+(when the program exits, the rest of its session or job is killed), and keeps the last 4 MiB of output at absolute offsets:
+byte offsets in the output since the start. `scope` is any string; only requests naming the same scope see the
+terminal. `tag` is any JSON value, reported by `ptyList`. The request is an attachment from offset 0: the first event
+is `{ kind: "started", pid, kept }`, `kept` being the terminal's id (12 characters of `[a-z2-7]`), then `output`
+events.
+
+`ptyAttach { scope, id, from }` attaches to a kept terminal. The first event is
+`{ kind: "attached", pid, cols, rows, from, skipped, end }`: `from` is the offset of the first byte it delivers, the
+requested one or the oldest kept byte if that is later (at most `end`), `skipped` counts the bytes after the requested
+offset that are no longer kept, and `end` is the output's end at that moment: output before it is replay, output from
+it on is live. Then come the kept output from there and live output. An unknown id fails
+with `ENOENT`. Any number of attachments, from any connections, may follow one terminal at once; each gets all output.
+
+For both, every `{ kind: "output" }` event carries `offset`, the absolute offset of its first byte. The program is
+never slowed by a slow link: the holder always reads, and an attachment that falls more than 4 MiB behind skips ahead;
+the gap shows as an `offset` beyond the previous event's end. The request finishes with `{ exitCode }` once the program
+ended and the output through its end was delivered (an attachment to an ended program, at once after the replay).
+Cancelling it, in either mode, or losing the connection only detaches: the program keeps running. A holder that dies
+before its program ended (killed with `SIGKILL`) finishes its attachments with `ECONNRESET`. `ptyWrite`, `ptyResize`
+and `ptyForeground` work on a kept terminal through the id of the `pty` or `ptyAttach` request (`target`), in arrival
+order as for `pty`; once the program has ended they fail with `EBADF`.
+
+`ptyList { scope }` → `{ terminals }`: the scope's kept terminals, oldest first, as
+`{ id, pid, tag, cols, rows, startedAt, end, exitCode }`, where `startedAt` is milliseconds since the epoch, `end` the
+offset after the last output byte, and `exitCode` `null` while the program runs. Ended programs stay listed, with
+their output, until closed. `tag` is `null` without one.
+
+`ptyClose { scope, id }` → `{}` kills the program and everything in its session or job, as closing a `pty` does, waits
+for its end, ends the holder and removes its files. An unknown id fails with `ENOENT`. Its live attachments finish with
+the killed program's exit code (137 for `SIGKILL`; 1 on Windows, which the job's termination sets) after the output
+through its end. A holder whose program ended and that
+nobody closed exits on its own 24 hours after the end (`ENDED_LIFETIME` in `holder.rs`).
+
+### Where holders live
+
+Each holder has a metadata file in a private runtime folder, `<tmpdir>/pi-env-<user>` (`tmpdir` as in `hello`), and is
+reached through a Unix socket beside it or, on Windows, a named pipe. On macOS, when the holders' socket paths would not
+fit below `tmpdir` (a long `TMPDIR`, such as a Nix shell's), the runtime folder is in the per-user temporary folder
+instead (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, what `TMPDIR` names by default): daemons with different `TMPDIR`s, too
+long or the default, then find the same holders ([paths.md](paths.md), "Short paths for sockets"). On Unix `<user>` is
+the uid and the folder is created with mode 0700. It is not `XDG_RUNTIME_DIR`: systemd-logind removes that folder when
+the user's last session ends, as when the only SSH connection drops, and the next connection would not find the holders.
+The daemon refuses (`EACCES`) a runtime folder, or a scope folder in it, that is not a directory owned by the user or
+that the group or others may enter. Each scope has a folder named by the first 12 hex digits of its SHA-256 (short:
+macOS allows socket paths of 103 bytes and its `TMPDIR` takes about 49); the holder checks the scope itself, so a
+collision does not mix scopes. In it, `<id>.sock` is the socket and `<id>.json` the metadata: `{ holder, pid, scope,
+tag, cols, rows, startedAt, exitCode, end }` (`holder` is the holder's pid; `exitCode` and `end` are `null` while the
+program runs). A socket path too long for the system (elsewhere than macOS) fails the `pty` request with `ENAMETOOLONG`.
+`ptyList` removes the files of holders that are gone (the socket is missing or refuses connections; a holder renames its
+socket into place only once it listens). A holder checks every 5 seconds that its socket and metadata are still in place
+and recreates the folders, the socket and the metadata if a cleaner of temporary files removed them.
+
+The holder accepts connections only from processes of its own user (`SO_PEERCRED`, `getpeereid`).
+
+On Windows `<user>` is the first 12 hex digits of the SHA-256 of the user's SID. `tmpdir` (`TEMP`) is inside the user's
+profile, which only the user and administrators may enter, so the folders' own access lists are not checked; a link or
+junction is refused (`EACCES`). The scope folder holds only `<id>.json`. The holder listens on the named pipe
+`\\.\pipe\pi-env-<user>-<scope folder>-<id>`, whose access list admits only the user, with local clients only;
+the daemon connects with identification-level security (the holder cannot act as it), and each side checks that the
+other end's process runs as the user. The holder always keeps an instance of the pipe waiting, so `ptyList` and
+`ptyAttach` take a pipe that does not exist as a holder that is gone and remove its files. Since a pipe cannot be
+closed one way, the holder ends an attachment by waiting until the daemon has read everything, then disconnecting it. Its protocol with
+the daemon is internal: frames as above, without the sync line. The daemon's first frame is a request
+`{ protocol: 1, scope, op }` with `op` one of `info` (answered with the `ptyList` entry), `close` (answered once closed)
+or `attach` with `from`; an attachment then carries the `attached`, `output` and `ended { exitCode, end }` events from
+the holder and `write`, `resize` and `foreground` requests from the daemon, and the holder ends it once everything
+through the end was sent.
+
+A holder lives in the cgroup of whoever started the daemon. Under a systemd unit with the default
+`KillMode=control-group`, such as `pi-env agent`'s user service, stopping or restarting the unit kills the holders too:
+an agent restart or upgrade ends its kept terminals. On Windows a daemon started in a job that forbids leaving it keeps
+its holders in that job, which may end them with the daemon's session (an SSH server's job for a connection, say).
 
 `process { argv, cwd, env, inheritEnv }` runs a program with plain pipes for stdin, stdout and stderr (feature
 `process`), for programs that speak a protocol on stdin and stdout, such as MCP servers. `argv` is required and runs
 directly, without a shell, resolved and started as an `exec` argv command is (its own process group, the same
 environment rules), and on Windows also in a job object of its own. When the program exits, whatever it started in its
-process group (on Windows, its job object) is killed: a wrapper such as `npx` that exits does not leave the server it
-started running. On Unix, a process that moved to a process group or session of its own (`setpgid`, `setsid`) has left
-the group and keeps running. On Windows, the program runs before the daemon assigns it to its job objects: a child it
-starts in that moment stays outside them and keeps running; children started later cannot leave the job. Once the
-program runs, an event `{ kind: "started", pid }` comes first; then `{ kind: "output", stream }` events carry raw bytes
-of `stdout` or `stderr` as payload (not decoded, not translated). Output waits while more than 4 MiB of output is
-unsent, like a full pipe. After the program exits, output is collected until both pipes close or 100 ms pass without
-output. The result is `{ exitCode }`; a program that cannot start fails with `spawn_error`.
+session (on Windows, its job object, and its descendants outside it while their parent runs) is killed: a wrapper
+such as `npx` that exits does not leave the server it started running. On Unix, a process that moved to a session of
+its own (`setsid`) has left it and keeps running. On Windows, the program starts suspended and runs once it is in its
+job object, so its children cannot leave the job, except those of a packaged app other than the Store's PowerShell and
+WinGet, which leave every job.
+Where no job can be set up, the program runs anyway, as an `exec` command does, and only its descendants found from it
+are killed, not those whose parent already exited. Once the program runs, an event `{ kind: "started", pid }` comes
+first; then `{ kind: "output", stream }` events carry raw bytes of `stdout` or `stderr` as payload (not decoded, not
+translated). Output waits while more than 4 MiB of output is unsent, like a full pipe. After the program exits, output
+is collected until both pipes close or 100 ms pass without output. The result is `{ exitCode }`; a program that cannot start fails with `spawn_error`.
 
 While a `process` request runs, `processWrite { target }` writes its payload to the program's stdin and
 `processCloseStdin { target }` closes stdin after the input queued before it; `target` is the id of the `process`

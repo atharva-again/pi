@@ -22,7 +22,7 @@ import { closeServers } from "./helpers.ts";
 
 afterEach(closeServers);
 
-/** Callback routes of the application on two origins, like p2 through a relay and on its public URL. */
+/** Callback routes of the application on two origins, through a relay and on its public URL. */
 const ROUTE = "https://app.example/mcp/callback";
 const OTHER_ROUTE = "https://relay.example/mcp/callback";
 /** A loopback redirect URI; tests read the redirect from the authorization server instead of following it. */
@@ -105,6 +105,28 @@ describe("start and complete", () => {
 		expect(server.authorizations).toHaveLength(1);
 		expect(server.tokenRequests[1].get("grant_type")).toBe("refresh_token");
 		expect((await options.store.load())?.tokens?.access_token).toBe("access-2");
+	});
+
+	it("sends every request through the given fetch", async () => {
+		const server = await startAuthorizationServer();
+		const requested: string[] = [];
+		const fetch = (input: string | URL, init?: RequestInit) => {
+			requested.push(`${init?.method ?? "GET"} ${new URL(String(input)).pathname}`);
+			return globalThis.fetch(input, init);
+		};
+		const options = signInOptions(server, { fetch });
+		await signIn(options);
+		expect(await startMcpSignIn(options)).toEqual({ kind: "authorized" });
+
+		// Discovery, registration, the code exchange and the refresh: none went around it.
+		expect(requested.filter((line) => line.startsWith("POST "))).toHaveLength(
+			server.registrations.length + server.tokenRequests.length,
+		);
+		expect(requested.some((line) => line.includes("/.well-known/"))).toBe(true);
+		expect(server.tokenRequests.map((request) => request.get("grant_type"))).toEqual([
+			"authorization_code",
+			"refresh_token",
+		]);
 	});
 
 	it("refreshes under the store's refresh lock", async () => {

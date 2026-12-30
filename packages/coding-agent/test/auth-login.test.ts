@@ -128,13 +128,10 @@ function run(
 	modelRuntime: ModelRuntime,
 	terminal: LoginTerminal,
 	signal = new AbortController().signal,
-	agentDir = "/nonexistent-agent-dir",
 ) {
 	return runAuthLogin(args, {
 		modelRuntime,
 		terminal,
-		agentDir,
-		cwd: "/nonexistent-cwd",
 		getDeviceId: () => "device",
 		signal,
 	});

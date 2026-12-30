@@ -16,6 +16,7 @@ import type { Plugins, RolloutStep } from "../plugins/index.ts";
 import type { BuildMemo } from "./build-memo.ts";
 import type { BaseBundle } from "./bundle.ts";
 import { scriptsFacet } from "./current.ts";
+import type { PagePosition } from "./script-positions.ts";
 import { SurfaceBuild, type SurfaceBuilt } from "./surface-build.ts";
 
 /**
@@ -53,11 +54,13 @@ export type WebRoutesOptions = {
 /**
  * What a page includes, in this order: `bootstrap` as an inline script with the response's nonce (before the
  * stylesheets: it records how each one's load ends), then the stylesheets `styles` (the base bundle's first, then each
- * plugin's) and the scripts `plugins` and `script` (deferred, in that order). `pageScripts` writes the tags.
+ * plugin's), the chunks the base script imports (`preload`, fetched beside it), and the scripts `plugins` (deferred)
+ * and `script` (the base, an ES module: run after the plugins' script, which it reads). `pageScripts` writes the tags.
  */
 export type PageAssets = {
 	readonly bootstrap: string;
 	readonly script: string;
+	readonly preload: readonly string[];
 	readonly plugins: string;
 	readonly styles: readonly string[];
 };
@@ -80,12 +83,22 @@ export type WebSurface<P extends Principal> = {
 	 * with does: at a server's close, before HTTP drains the requests waiting for the build.
 	 */
 	close(): void;
-	/** A file of the surface (`path` under `WEB_PREFIX`), served forever; 404 for none, 503 when the build failed. */
-	file(path: string): Promise<HttpResponse>;
+	/**
+	 * A file of the surface (`path` under `WEB_PREFIX`), served forever and encoded as `accepts` (the request's
+	 * `Accept-Encoding`) allows; 404 for none, 503 when the build failed.
+	 */
+	file(path: string, accepts: string | null): Promise<HttpResponse>;
 	/** What a page includes now (its bootstrap, scripts and stylesheets); `undefined` when the build failed. */
 	pageAssets(): Promise<PageAssets | undefined>;
 	/** The base bundle's hash now (what an outdated page compares); `undefined` when the build failed. */
 	base(): Promise<string | undefined>;
+	/**
+	 * Where position `line`:`column` (from 1, as a page's stack names them) of a plugin script or combined file of the
+	 * last few published sets (`url` as the page loaded it) is in its plugin's sources, through the script's source map;
+	 * `fn`, the frame's function as the stack names it (minified), is named by the map too. Read only; `undefined` for
+	 * any other file, a position the map covers with no source, and before the build published its first set.
+	 */
+	pagePosition(url: string, line: number, column: number, fn?: string): PagePosition | undefined;
 };
 
 /** Where the web surface's files live. */
@@ -122,12 +135,13 @@ export function webSurface<P extends Principal>(options: WebSurfaceOptions, cont
 			return building.built;
 		},
 		close: () => building.close(),
-		file: (path) => building.file(path),
+		file: (path, accepts) => building.file(path, accepts),
 		pageAssets: async () => {
 			const parts = await building.parts();
 			return parts === undefined ? undefined : pageAssets(parts.base, parts.published);
 		},
 		base: async () => (await building.parts())?.base.hash,
+		pagePosition: (url, line, column, fn) => building.pagePosition(url, line, column, fn),
 	};
 }
 
@@ -137,11 +151,13 @@ export function webSurface<P extends Principal>(options: WebSurfaceOptions, cont
  */
 function webRoutes(options: WebRoutesOptions, building: SurfaceBuild): Record<string, HttpRouteOptions> {
 	const access = options.public === true ? { public: true as const } : {};
-	const serve = async (request: HttpRequest): Promise<HttpResponse> => building.file(request.path);
+	const serve = async (request: HttpRequest): Promise<HttpResponse> =>
+		building.file(request.path, request.headers.get("accept-encoding"));
 	const routes: Record<string, HttpRouteOptions> = {
 		[`GET ${WEB_PREFIX}:file`]: { ...access, handler: serve },
 		[`GET ${WEB_PREFIX}plugin/:file`]: { ...access, handler: serve },
 		[`GET ${WEB_PREFIX}assets/:file`]: { ...access, handler: serve },
+		[`GET ${WEB_PREFIX}lazy/:file`]: { ...access, handler: serve },
 		// Asked by a page before it reconnects: another base means its code is outdated. Public: an outdated page whose
 		// sign-in ended still learns it should reload.
 		[`GET ${WEB_PREFIX}base`]: {
@@ -167,14 +183,23 @@ function webRoutes(options: WebRoutesOptions, building: SurfaceBuild): Record<st
 	return routes;
 }
 
-/** What the page includes now: the bootstrap, the base script, the current combined file, the stylesheets. */
+/**
+ * What the page includes now: the bootstrap, the base script and its shared chunks, the current combined file, the
+ * stylesheets.
+ */
 function pageAssets(base: BaseBundle, published: { readonly set: ScriptSet }): PageAssets {
 	const { set } = published;
 	const styles = [
 		...(base.style === undefined ? [] : [base.style]),
 		...set.plugins.flatMap(({ css }) => (css === undefined ? [] : [css])),
 	];
-	return { bootstrap: pageBootstrap(base.hash, set), script: base.script, plugins: set.combined, styles };
+	return {
+		bootstrap: pageBootstrap(base.hash, set),
+		script: base.script,
+		preload: base.preload,
+		plugins: set.combined,
+		styles,
+	};
 }
 
 /**
@@ -194,12 +219,17 @@ export function pageBootstrap(hash: string, set: ScriptSet): string {
 	return `globalThis.chordPage=${page};${watching}globalThis.${REGISTER}=function(p,d,f){chordPage.queued.push([p,d,f])};`;
 }
 
-/** The page's tags for `assets`: the inline bootstrap with `nonce`, the stylesheets, then the deferred scripts. */
+/**
+ * The page's tags for `assets`: the inline bootstrap with `nonce`, the stylesheets, the base's chunks preloaded, then
+ * the scripts. A module script runs, as a deferred one does, once the document is parsed, in document order with the
+ * deferred scripts: the plugins' script registers its facets before the base bundle runs.
+ */
 export function pageScripts(assets: PageAssets, nonce: string): string {
 	return [
 		`<script nonce="${nonce}">${assets.bootstrap}</script>`,
 		...assets.styles.map((href) => `<link rel="stylesheet" href="${href}">`),
+		...assets.preload.map((href) => `<link rel="modulepreload" href="${href}">`),
 		`<script defer src="${assets.plugins}"></script>`,
-		`<script defer src="${assets.script}"></script>`,
+		`<script type="module" src="${assets.script}"></script>`,
 	].join("\n");
 }

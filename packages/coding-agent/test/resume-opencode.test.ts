@@ -284,7 +284,7 @@ describe("resume-opencode", () => {
 			"user:Now add tests",
 		]);
 		expect(context.messages.map((message) => message.timestamp)).toEqual([NOW, NOW, NOW]);
-		expect(context.model).toEqual({ provider: "anthropic", modelId: "claude-sonnet-4-5" });
+		expect(context.model).toEqual({ provider: "anthropic", modelId: "claude-sonnet-5-5" });
 		expect(replacement!.getSessionName()).toBeUndefined();
 		expect(harness.hasParentSessionOption()).toBe(false);
 

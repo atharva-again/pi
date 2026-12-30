@@ -112,6 +112,7 @@ describe("registry", () => {
 			[defineExtension({ name: "x", tools: [tool("read"), tool("read")] }), "two tools named read"],
 			[defineExtension({ name: "x", sections: [section("a", () => "1"), section("a", () => "2")] }), "two sections"],
 			[defineExtension({ name: "x", sections: [section("Bad Key", () => "")] }), "must match"],
+			[defineExtension({ name: "x", sections: [section("", () => "", { tag: false })] }), "empty key"],
 			[defineExtension({ name: "x", sections: [section("instructions", () => "")] }), "reserved"],
 			[defineExtension({ name: "x", tasks: [task("pi.generation")] }), "already installed"],
 			[defineExtension({ name: "x", tasks: [task("app.index")] }), "already installed"],
@@ -122,6 +123,16 @@ describe("registry", () => {
 		// Replacing the extension that holds a task name is valid: the check runs on the state after replacement.
 		registry.install(defineExtension({ name: "tasks", tasks: [task("app.index", 2)] }));
 		expect(registry.snapshot().task("app.index")?.definition.version).toBe(2);
+	});
+
+	it("takes any non-empty key for an untagged section", () => {
+		const registry = createRegistry();
+		const Files = defineExtension({
+			name: "files",
+			sections: [section("/repo/AGENTS.md", () => "<file>…</file>", { tag: false })],
+		});
+		registry.install(Files);
+		expect(registry.snapshot().installed()).toEqual([Files]);
 	});
 
 	it("always holds the built-in tasks, which are not an extension", () => {
@@ -288,9 +299,9 @@ describe("agent resolution", () => {
 		local.install(defineExtension<AppTool>({ name: "b", hooks: [hook(ToolTask, second)] }));
 		const a = { extension: "a", handlers: first };
 		const b = { extension: "b", handlers: second };
-		expect(agentHooks(resolve(undefined, local.snapshot()), "pi.tool")).toEqual([a, b]);
-		expect(agentHooks(resolve({ extensions: ["b", "a"] }, local.snapshot()), "pi.tool")).toEqual([b, a]);
-		expect(agentHooks(resolve({ extensions: ["b"] }, local.snapshot()), "pi.generation")).toEqual([]);
+		expect(agentHooks(resolve(undefined, local.snapshot()).extensions, "pi.tool")).toEqual([a, b]);
+		expect(agentHooks(resolve({ extensions: ["b", "a"] }, local.snapshot()).extensions, "pi.tool")).toEqual([b, a]);
+		expect(agentHooks(resolve({ extensions: ["b"] }, local.snapshot()).extensions, "pi.generation")).toEqual([]);
 
 		const defaults = resolve(undefined, local.snapshot());
 		expect(defaults.model).toBeUndefined();

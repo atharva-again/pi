@@ -11,6 +11,7 @@ import {
 import type { MarkdownTransformer } from "../../../core/extensions/types.ts";
 import { getMarkdownTheme, theme } from "../theme/theme.ts";
 import { createMarkdownTransform } from "./markdown-transform.ts";
+import type { MermaidMarkdownCodeBlockRendererFactory } from "./mermaid.ts";
 
 const OSC133_ZONE_START = "\x1b]133;A\x07";
 const OSC133_ZONE_END = "\x1b]133;B\x07";
@@ -35,6 +36,7 @@ export class AssistantMessageComponent extends Container {
 	private hiddenThinkingLabel: string;
 	private outputPad: number;
 	private markdownTransformers: readonly MarkdownTransformer[];
+	private mermaidRendererFactory?: MermaidMarkdownCodeBlockRendererFactory;
 	private lastMessage?: AssistantMessage;
 	private hasToolCalls = false;
 	private isStreaming = false;
@@ -53,6 +55,7 @@ export class AssistantMessageComponent extends Container {
 		markdownTransformers: readonly MarkdownTransformer[] = [],
 		messageId?: string,
 		timestamp?: string,
+		mermaidRendererFactory?: MermaidMarkdownCodeBlockRendererFactory,
 	) {
 		super();
 
@@ -61,6 +64,7 @@ export class AssistantMessageComponent extends Container {
 		this.hiddenThinkingLabel = hiddenThinkingLabel;
 		this.outputPad = outputPad;
 		this.markdownTransformers = markdownTransformers;
+		this.mermaidRendererFactory = mermaidRendererFactory;
 		this.messageId = messageId;
 		this.timestamp = timestamp;
 
@@ -122,6 +126,9 @@ export class AssistantMessageComponent extends Container {
 
 	updateContent(message: AssistantMessage, isStreaming = this.isStreaming): void {
 		this.lastMessage = message;
+		// The code-block renderer's result depends on streaming (final Mermaid diagrams and warnings), but Markdown
+		// reuses a rendered block while its source is unchanged.
+		const rerenderCodeBlocks = this.mermaidRendererFactory !== undefined && this.isStreaming !== isStreaming;
 		this.isStreaming = isStreaming;
 
 		// Clear content container
@@ -131,6 +138,7 @@ export class AssistantMessageComponent extends Container {
 		const markdownBlock = (kind: MarkdownSlot["kind"], text: string, create: () => Markdown): Markdown => {
 			const slot = previousSlots[this.markdownSlots.length];
 			const markdown = slot?.kind === kind ? slot.markdown : create();
+			if (rerenderCodeBlocks) markdown.invalidate();
 			markdown.setText(text);
 			this.markdownSlots.push({ kind, markdown });
 			return markdown;
@@ -169,6 +177,9 @@ export class AssistantMessageComponent extends Container {
 									this.messageId,
 									this.timestamp,
 								),
+								// Resolved per render: the block outlives streaming and must then render final diagrams.
+								renderCodeBlock: (token, availableWidth) =>
+									this.mermaidRendererFactory?.(this.isStreaming)(token, availableWidth),
 							}),
 					),
 				);

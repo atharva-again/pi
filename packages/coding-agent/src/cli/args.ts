@@ -457,7 +457,7 @@ ${chalk.bold("Examples:")}
   ${APP_NAME} --tools +codemode
 
   # Codemode with only the tools of one MCP server
-  ${APP_NAME} --tools read,bash,codemode,'mcp__radius__*'
+  ${APP_NAME} --tools read,bash,codemode,'mcp__example__*'
 
   # Disable one tool while keeping the rest available
   ${APP_NAME} --exclude-tools ask_question
@@ -517,6 +517,7 @@ ${chalk.bold("Environment Variables:")}
   PI_PACKAGE_DIR                   - Override package directory (for Nix/Guix store paths)
   PI_OFFLINE                       - Disable startup network operations when set to 1/true/yes
   PI_SELF_UPDATE_COMMAND           - Command pi update runs to update pi itself ({packageName}, {version}, {installSpec})
+
 ${chalk.bold("Built-in Tool Names:")}
   read       - Read file contents
   bash       - Execute bash commands

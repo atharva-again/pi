@@ -152,6 +152,7 @@ import {
 	diffSystemPromptSections,
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
+	type SystemPromptModel,
 } from "./system-prompt.ts";
 import { type BashOperations, createLocalBashOperations } from "./tools/bash.ts";
 import { createAllToolDefinitions } from "./tools/index.ts";
@@ -480,6 +481,12 @@ export class AgentSession {
 	 */
 	private _failedResponse: AssistantMessage | undefined;
 
+	// Agent work duration tracking for display-only session entries.
+	private _workDurationStartMs: number | undefined = undefined;
+	private _workDurationStartSource: "agent" | "user" | undefined = undefined;
+	private _workDurationEndMs: number | undefined = undefined;
+	private _workDurationHasWork = false;
+
 	// Bash execution state
 	private readonly _bashAbortControllers = new Set<AbortController>();
 	private _pendingBashMessages: BashExecutionMessage[] = [];
@@ -747,6 +754,34 @@ export class AgentSession {
 	private _installAgentToolHooks(): void {
 		this.agent.beforeToolCall = (context) => this._beforeToolCall(context);
 		this.agent.afterToolCall = (context) => this._afterToolCall(context);
+		this.agent.missingToolError = (toolCall) => this._directCallError(toolCall.name);
+	}
+
+	/**
+	 * The error text of the model's call of `name`, a tool the turn does not have: the first answer of the active tools'
+	 * `directCallError`, with the loadout as it is now. Undefined: the loop's `Tool <name> not found`.
+	 */
+	private _directCallError(name: string): string | undefined {
+		// The registered tools: the agent's carry the descriptions `prepareLoadout` replaced.
+		const tools = this.getActiveToolNames().flatMap((active) => this._toolRegistry.get(active) ?? []);
+		let loadout: ToolLoadout | undefined;
+		for (const tool of tools) {
+			const entry = this._toolDefinitions.get(tool.name);
+			if (!entry?.definition.directCallError) continue;
+			loadout ??= this._toolLoadout(tools);
+			try {
+				const error = entry.definition.directCallError(name, loadout);
+				if (error !== undefined) return error;
+			} catch (error) {
+				this._extensionRunner.emitError({
+					extensionPath: entry.sourceInfo.path,
+					event: "direct_call_error",
+					error: error instanceof Error ? error.message : String(error),
+					stack: error instanceof Error ? error.stack : undefined,
+				});
+			}
+		}
+		return undefined;
 	}
 
 	/** `tool_call` handlers. `parentToolCallId` is set for calls another tool made. */
@@ -1194,8 +1229,52 @@ export class AgentSession {
 		this._resolveIdleWaitIfIdle();
 	}
 
+	private _startWorkDuration(startMs: number, source: "agent" | "user"): void {
+		this._workDurationStartMs = startMs;
+		this._workDurationStartSource = source;
+		this._workDurationEndMs = undefined;
+		this._workDurationHasWork = false;
+	}
+
+	private _markWorkDurationEnd(endMs: number): void {
+		if (this._workDurationStartMs === undefined) return;
+		this._workDurationEndMs = endMs;
+		this._workDurationHasWork = true;
+	}
+
+	private _resetWorkDuration(): void {
+		this._workDurationStartMs = undefined;
+		this._workDurationStartSource = undefined;
+		this._workDurationEndMs = undefined;
+		this._workDurationHasWork = false;
+	}
+
+	private _flushWorkDuration(fallbackEndMs: number): boolean {
+		const startedAtMs = this._workDurationStartMs;
+		if (startedAtMs === undefined || !this._workDurationHasWork) {
+			return false;
+		}
+
+		const endedAtMs = this._workDurationEndMs ?? fallbackEndMs;
+		if (!Number.isFinite(startedAtMs) || !Number.isFinite(endedAtMs) || endedAtMs < startedAtMs) {
+			this._resetWorkDuration();
+			return false;
+		}
+
+		const entryId = this.sessionManager.appendWorkDuration(startedAtMs, endedAtMs);
+		const entry = this.sessionManager.getEntry(entryId);
+		if (entry) {
+			this._emit({ type: "entry_appended", entry });
+		}
+		this._resetWorkDuration();
+		return true;
+	}
+
 	/** Internal handler for agent events - shared by subscribe and reconnect */
 	private _handleAgentEvent = async (event: AgentEvent): Promise<void> => {
+		if (event.type === "agent_start" && this._workDurationStartMs === undefined) {
+			this._startWorkDuration(Date.now(), "agent");
+		}
 		// An abort requested while the run was starting, e.g. during before_agent_start, stops it
 		// here. agent_start is awaited before the first request.
 		if (event.type === "agent_start" && this._agentRunAbortRequested) this.agent.abort();
@@ -1230,12 +1309,26 @@ export class AgentSession {
 					this._emitQueueUpdate();
 				}
 			}
+			const now = Date.now();
+			this._flushWorkDuration(now);
+			if (this._workDurationStartMs === undefined || this._workDurationStartSource === "agent") {
+				this._startWorkDuration(now, "user");
+			}
 			// Normalize queued images at delivery, before events and persistence see the message,
 			// so they get the same resize as idle prompts with the current model's limits (#11738).
 			if (this._queuedMessagesWithImages.has(event.message)) {
 				this._queuedMessagesWithImages.delete(event.message);
 				await this._normalizeQueuedMessageImages(event.message);
 			}
+		}
+		if (event.type === "message_end" && event.message.role === "assistant") {
+			this._markWorkDurationEnd(Date.now());
+		}
+		if (event.type === "turn_end") {
+			this._markWorkDurationEnd(Date.now());
+		}
+		if (event.type === "agent_end" && !this._flushWorkDuration(Date.now())) {
+			this._resetWorkDuration();
 		}
 
 		// Emit to extensions first, then notify public listeners.
@@ -1586,7 +1679,26 @@ export class AgentSession {
 
 	/** Current effective system prompt, including changes not yet sent to the model. */
 	get systemPrompt(): string {
-		return buildSystemPrompt(this._runSystemPromptOptions ?? this._baseSystemPromptOptions);
+		return buildSystemPrompt({
+			...(this._runSystemPromptOptions ?? this._baseSystemPromptOptions),
+			model: this._promptModel(),
+		});
+	}
+
+	/** The model section's identity: always the model the next request goes to. */
+	private _promptModel(): SystemPromptModel {
+		const { id, name, provider } = this.agent.state.model;
+		return { id, name, provider };
+	}
+
+	/**
+	 * The live base prompt options, set to name the model the next request goes to. A model switch does not rebuild
+	 * them, so `before_agent_start` and `getSystemPromptOptions()` would otherwise show the model of the last rebuild,
+	 * and a prompt an extension builds from them would send it.
+	 */
+	private _currentBaseSystemPromptOptions(): NormalizedBuildSystemPromptOptions {
+		this._baseSystemPromptOptions.model = this._promptModel();
+		return this._baseSystemPromptOptions;
 	}
 
 	/** Current retry attempt (0 if not retrying) */
@@ -1690,6 +1802,18 @@ export class AgentSession {
 		});
 	}
 
+	/** The session's tools as `prepareLoadout` and `directCallError` see them, with `declared` the active tools. */
+	private _toolLoadout(declared: AgentTool[]): ToolLoadout {
+		return {
+			declared,
+			callable: this._getCallableTools(new Set(declared.map((tool) => tool.name))),
+			registered: [...this._toolRegistry.values()],
+			getExposure: (name) => this._getToolExposure(name),
+			getNamespace: (name) => this._toolDefinitions.get(name)?.definition.namespace,
+			getPromptGuidelines: (name) => this._toolPromptGuidelines.get(name) ?? [],
+		};
+	}
+
 	/**
 	 * Set the agent's tools for the given active tool names and return them. The active tools are
 	 * the registered, non-hidden ones; they are declared to the model. Active tools with a
@@ -1713,14 +1837,7 @@ export class AgentSession {
 		const hidden = new Set<string>();
 		let declared = tools;
 		if (hooks.length > 0) {
-			const loadout: ToolLoadout = {
-				declared: tools,
-				callable: this._getCallableTools(new Set(tools.map((tool) => tool.name))),
-				registered: [...this._toolRegistry.values()],
-				getExposure: (name) => this._getToolExposure(name),
-				getNamespace: (name) => this._toolDefinitions.get(name)?.definition.namespace,
-				getPromptGuidelines: (name) => this._toolPromptGuidelines.get(name) ?? [],
-			};
+			const loadout = this._toolLoadout(tools);
 			const descriptions = new Map<string, string>();
 			for (const { definition, sourceInfo } of hooks) {
 				try {
@@ -1849,6 +1966,7 @@ export class AgentSession {
 			appendSystemPrompt,
 			selectedTools: validToolNames,
 			hiddenTools: [...this._hiddenDeclarations],
+			model: this._promptModel(),
 			toolSnippets,
 			toolGuidelines: Object.fromEntries(this._toolPromptGuidelines),
 		});
@@ -1871,6 +1989,8 @@ export class AgentSession {
 		options.selectedTools = this._applyToolLoadout(options.selectedTools).map((tool) => tool.name);
 		// The tool list and rules must match the declarations the request carries.
 		options.hiddenTools = [...this._hiddenDeclarations];
+		// The model may have changed since the options were built (setModel, cycleModel, extensions).
+		options.model = this._promptModel();
 		const sections = diffSystemPromptSections(
 			getCurrentSystemMessage(messages)?.sections ?? {},
 			buildSystemPromptSections(options),
@@ -2048,7 +2168,7 @@ export class AgentSession {
 		}
 
 		const selectedToolsBefore = this._baseSystemPromptOptions.selectedTools;
-		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._baseSystemPromptOptions);
+		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._currentBaseSystemPromptOptions());
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
 		// loadout is authoritative, so a setActiveTools() call is not undone here.
@@ -2061,6 +2181,7 @@ export class AgentSession {
 		if (trigger.messageType === "custom") {
 			messages.push(trigger.message);
 		} else {
+			this._assertDocumentInputSupported(trigger.documents);
 			// Normalize images after before_agent_start so extension-driven model selection
 			// determines the resize profile used for the request and history.
 			const normalized = await this._normalizePromptImages(trigger.images);
@@ -2068,7 +2189,7 @@ export class AgentSession {
 				normalized.hints.length > 0 ? `${trigger.prompt}\n\n${normalized.hints.join("\n")}` : trigger.prompt;
 			messages.push({
 				role: "user",
-				content: [{ type: "text", text }, ...normalized.images],
+				content: [{ type: "text", text }, ...normalized.images, ...(trigger.documents ?? [])],
 				timestamp: Date.now(),
 			});
 		}
@@ -2254,8 +2375,9 @@ export class AgentSession {
 			await this._queuePrompt(prepared.text, prepared.images, options);
 			return;
 		}
-		await this._startRun({ messageType: "user", prompt: prepared.text, images: prepared.images }, () =>
-			preflightResult?.("started"),
+		await this._startRun(
+			{ messageType: "user", prompt: prepared.text, images: prepared.images, documents: options?.documents },
+			() => preflightResult?.("started"),
 		);
 	}
 
@@ -2327,9 +2449,9 @@ export class AgentSession {
 			);
 		}
 		if (options.streamingBehavior === "followUp") {
-			await this._queueFollowUp(text, images);
+			await this._queueFollowUp(text, images, options.documents);
 		} else {
-			await this._queueSteer(text, images);
+			await this._queueSteer(text, images, options.documents);
 		}
 		options.preflightResult?.("queued");
 	}
@@ -2397,6 +2519,7 @@ export class AgentSession {
 	private async _queueUserInput(
 		text: string,
 		images: ImageContent[] | undefined,
+		documents: DocumentContent[] | undefined,
 		behavior: "steer" | "followUp",
 		source: InputSource,
 	): Promise<QueuedInputDisposition> {
@@ -2416,9 +2539,9 @@ export class AgentSession {
 		expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
 
 		if (behavior === "steer") {
-			await this._queueSteer(expandedText, processedInput.images);
+			await this._queueSteer(expandedText, processedInput.images, documents);
 		} else {
-			await this._queueFollowUp(expandedText, processedInput.images);
+			await this._queueFollowUp(expandedText, processedInput.images, documents);
 		}
 		return "queued";
 	}
@@ -2435,9 +2558,9 @@ export class AgentSession {
 	async steer(
 		text: string,
 		images?: ImageContent[],
-		options?: { source?: InputSource },
+		options?: { source?: InputSource; documents?: DocumentContent[] },
 	): Promise<QueuedInputDisposition> {
-		return this._queueUserInput(text, images, "steer", options?.source ?? "interactive");
+		return this._queueUserInput(text, images, options?.documents, "steer", options?.source ?? "interactive");
 	}
 
 	/**
@@ -2451,9 +2574,9 @@ export class AgentSession {
 	async followUp(
 		text: string,
 		images?: ImageContent[],
-		options?: { source?: InputSource },
+		options?: { source?: InputSource; documents?: DocumentContent[] },
 	): Promise<QueuedInputDisposition> {
-		return this._queueUserInput(text, images, "followUp", options?.source ?? "interactive");
+		return this._queueUserInput(text, images, options?.documents, "followUp", options?.source ?? "interactive");
 	}
 
 	/**
@@ -2467,6 +2590,9 @@ export class AgentSession {
 		if (images) {
 			content.push(...images);
 		}
+		if (documents) {
+			content.push(...documents);
+		}
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
 		this.agent.steer(message);
@@ -2478,7 +2604,7 @@ export class AgentSession {
 			throw new Error("Native document input currently supports PDF files only.");
 		}
 		if (!this.model || !supportsPdfInput(this.model)) {
-			throw new Error("The selected model does not support PDF input.");
+			throw new Error("PDF attachments require an OpenAI Codex subscription model; select one and resend the PDF.");
 		}
 	}
 
@@ -2492,6 +2618,9 @@ export class AgentSession {
 		const content: (TextContent | ImageContent | DocumentContent)[] = [{ type: "text", text }];
 		if (images) {
 			content.push(...images);
+		}
+		if (documents) {
+			content.push(...documents);
 		}
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
@@ -3711,7 +3840,7 @@ export class AgentSession {
 					})();
 				},
 				getSystemPrompt: () => this.systemPrompt,
-				getSystemPromptOptions: () => this._baseSystemPromptOptions,
+				getSystemPromptOptions: () => this._currentBaseSystemPromptOptions(),
 				executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
 				getCallableTools: () => this._getCallableTools(),
 			},

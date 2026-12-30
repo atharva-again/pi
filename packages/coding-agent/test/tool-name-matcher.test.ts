@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createToolNameMatcher } from "../src/core/tool-name-matcher.ts";
+import { createToolNameMatcher } from "../src/core/mcp-servers.ts";
 
 describe("createToolNameMatcher", () => {
 	it("matches exact names and `*` patterns", () => {

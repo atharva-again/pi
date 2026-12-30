@@ -15,8 +15,7 @@ type SessionSelectorContext = {
 	showSelector: (create: SessionSelectorFactory) => void;
 	sessionManager: {
 		getCwd: () => string;
-		getSessionDir: () => string;
-		usesDefaultSessionDir: () => boolean;
+		getCustomSessionDir: () => string | undefined;
 		getSessionFile: () => string | undefined;
 	};
 	runtimeHost: { services: { agentDir: string } };
@@ -96,8 +95,7 @@ describe("InteractiveMode session pins", () => {
 			},
 			sessionManager: {
 				getCwd: () => cwd,
-				getSessionDir: () => sessionDir,
-				usesDefaultSessionDir: () => false,
+				getCustomSessionDir: () => sessionDir,
 				getSessionFile: () => undefined,
 			},
 			runtimeHost: { services: { agentDir } },

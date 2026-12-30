@@ -23,10 +23,11 @@ startTerminalRuntime<P>({
   bridge on `globalThis.chordBridge`; the runtime takes it off before any plugin runs.
 - `channel.ts`: the sandbox's side: requests, `RelayLink` (a Chord link whose bytes the launcher relays), input and
   resizes. `terminal.ts`: the bridged terminal (size, write, input, resize). `theme.ts`: the theme lookup (`fg`, `bg`,
-  `onChange`). `runtime.ts`: the client (`startClient` with `TuiScripts`; scripts run with `vm`; no wakes), the kit's
+  `onChange`). `runtime.ts`: the client (`startClient` with `TuiScripts`; scripts run with `vm`; no wakes), Chord's
   themes and translations, the language followed from the user's pick and the launcher's `locales` (the bridge's
   start).
-- `scope.ts`: `TuiScope(host, changed)`: `hold`, `watch` (a reader, `undefined` while no value), `registry`,
+- `scope.ts`: `TuiScope(host, changed)`: `hold`, `watch` (a reader, `undefined` while no value), `registry` (a reader;
+  a value usable now, `host.usableRegistry`, is read at once, so the first draw has it; else it comes once usable),
   `live(ref)` (a reader of `ref` while it is live and while it loads again after it last settled live, also when no
   redraw read it live, `undefined` otherwise;
   its state is followed, so a rebind for another grant calls `changed`; React's `useLive`), `on(member,

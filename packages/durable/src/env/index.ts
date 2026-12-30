@@ -66,6 +66,11 @@ export class ExecutionError extends Error {
 	public code: ExecutionErrorCode;
 	/** Spill file of a command that timed out or was aborted after its output crossed the spill thresholds. */
 	public spillPath?: string;
+	/**
+	 * On a timeout, set when the command's own process had exited before the deadline: the call was only still waiting
+	 * for output from processes it left running, which kept writing to its stdout or stderr. `afterMs` counts from the start.
+	 */
+	public exited?: { exitCode: number; afterMs: number };
 
 	constructor(code: ExecutionErrorCode, message: string, cause?: Error) {
 		super(message, cause === undefined ? undefined : { cause });
@@ -208,6 +213,62 @@ export interface FileListing {
 	truncated: boolean;
 }
 
+/** What `FileSystem.openFileSearch` searches. */
+export interface FileSearchOptions {
+	/** As `ListFilesOptions.gitignore`; default true. Hidden entries are always searched. */
+	gitignore?: boolean;
+	/** Names of entries to skip with everything below them. */
+	exclude?: readonly string[];
+	/**
+	 * Names of directories that are listed but read only once a query names them (`node_modules/`), such as
+	 * dependencies and caches; `*.ext` matches a suffix (`*.app`). Directories the system hides by a flag (macOS's
+	 * `~/Library`) are deferred too.
+	 */
+	defer?: readonly string[];
+	/** Most entries the search holds; default 500 000. The walk reads shallow and visible directories first. */
+	maxEntries?: number;
+}
+
+/** One match of a `FileSearch` query. */
+export interface FileSearchMatch {
+	/** Relative to the searched directory, with `/` separators on every system. */
+	path: string;
+	/** A symbolic link is not followed and counts as a file. */
+	dir: boolean;
+	/** UTF-16 offsets into `path` of the characters the query matched, ascending, for highlighting; absent for none. */
+	marks?: number[];
+}
+
+export interface FileSearchResult {
+	/** Best first. */
+	matches: FileSearchMatch[];
+	/** Entries the search holds so far. */
+	scanned: number;
+	/** The walk is over: later queries see no more entries. */
+	complete: boolean;
+	/** `maxEntries` ended the walk. */
+	truncated: boolean;
+}
+
+/**
+ * A fuzzy search below a directory (see `FileSystem.openFileSearch`): its walk runs in the background until it
+ * completes or the search is closed; each query ranks what it found so far.
+ */
+export interface FileSearch {
+	/**
+	 * The best `limit` (default 20) entries for `text`: fzf-like matching of the path, files whose name matches first,
+	 * then the best directory named exactly `text` above them. A `text` naming a directory before its last `/`
+	 * (`src/ma`) is matched below that directory, whose part of the tree the walk then reads first; an empty rest lists
+	 * the directory's own entries, directories first. Space-separated words and fzf's `'`, `^`, `$` and `!` apply.
+	 */
+	query(
+		text: string,
+		options: { limit?: number } | undefined,
+		context: Context,
+	): Promise<Result<FileSearchResult, FileError>>;
+	close(context: Context): Promise<void>;
+}
+
 /** Portable filesystem capability. Operations return failures rather than throwing. */
 export interface FileSystem {
 	/**
@@ -267,6 +328,15 @@ export interface FileSystem {
 		options: ListFilesOptions | undefined,
 		context: Context,
 	): Promise<Result<FileListing, FileError>>;
+	/**
+	 * Optional: a fuzzy search for files and directories below a directory, for completion. Fails with `not_supported`
+	 * when the environment cannot search right now (an older remote daemon).
+	 */
+	openFileSearch?(
+		path: string,
+		options: FileSearchOptions | undefined,
+		context: Context,
+	): Promise<Result<FileSearch, FileError>>;
 	openDirReader(path: string, context: Context): Promise<Result<DirReader, FileError>>;
 	/**
 	 * Report changes to files and directories, for hosts that load resources from the environment. When the returned

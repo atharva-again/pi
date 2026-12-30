@@ -37,6 +37,30 @@ function createAssistantMessage(
 describe("AssistantMessageComponent", () => {
 	afterEach(() => vi.restoreAllMocks());
 
+	test("renders a code block again with the code-block renderer once streaming ends", () => {
+		initTheme("dark");
+		const text = "```mermaid\nflowchart LR\n  A --> B\n```\n\nafter";
+		const message = createAssistantMessage([{ type: "text", text }]);
+		// Like Mermaid's "final" mode: nothing while streaming, the diagram afterwards.
+		const component = new AssistantMessageComponent(
+			undefined,
+			false,
+			undefined,
+			"Thinking...",
+			1,
+			[],
+			undefined,
+			undefined,
+			(isStreaming) => () => (isStreaming ? undefined : { type: "rendered", lines: ["DIAGRAM"] }),
+		);
+
+		component.updateContent(message, true);
+		expect(stripAnsi(component.render(80).join("\n"))).not.toContain("DIAGRAM");
+
+		component.updateContent(message, false);
+		expect(stripAnsi(component.render(80).join("\n"))).toContain("DIAGRAM");
+	});
+
 	test("reuses its Markdown across streaming and its end, and renders like a new component after a theme change", () => {
 		initTheme("dark");
 		const highlight = vi.spyOn(syntaxHighlight, "highlight");

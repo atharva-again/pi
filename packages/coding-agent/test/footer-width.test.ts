@@ -64,14 +64,16 @@ function createSession(options: {
 		});
 	}
 
+	const model = {
+		api: "test",
+		id: options.modelId ?? "test-model",
+		provider: options.provider ?? "test",
+		contextWindow: 200_000,
+		reasoning: options.reasoning ?? false,
+	};
 	const session = {
 		state: {
-			model: {
-				id: options.modelId ?? "test-model",
-				provider: options.provider ?? "test",
-				contextWindow: 200_000,
-				reasoning: options.reasoning ?? false,
-			},
+			model,
 			thinkingLevel: options.thinkingLevel ?? "off",
 		},
 		sessionManager: {

@@ -1,25 +1,26 @@
-// Tests of the web surface's server side (slice 11 §1), through the app kit: the base bundle (content-hashed, served
+// Tests of the web surface's server side (slice 11 §1), through a test app: the base bundle (content-hashed, served
 // forever, rebuilt at each start), plugin scripts as registered scripts and one combined file, `WebScripts` updated by
-// a rollout, the page through the app's template with the baseline's CSP, signed in unless public.
+// a rollout, the page through the app's template with the baseline's CSP, signed in unless public; the base an ES
+// module after the plugins' script, its shared chunks preloaded, its lazy chunks served forever.
 
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { brotliDecompressSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../../src/context/index.ts";
 import { hostKind } from "../../../src/contracts/index.ts";
 import { createHost, type Reference } from "../../../src/host/index.ts";
 import { type ScriptSet, WebScripts } from "../../../src/index.ts";
-import { SignIns } from "../../../src/node/app/index.ts";
 import { createHttp } from "../../../src/node/http/index.ts";
 import { createPlugins, type RolloutResult } from "../../../src/node/plugins/index.ts";
 import { pageBootstrap, pageScripts, webSurface } from "../../../src/node/surfaces/index.ts";
-import { tempDir, testApp } from "../app/support.ts";
 import { send } from "../http/support.ts";
-import { writePlugin } from "../plugins/support.ts";
+import { tempRoot, writePlugin } from "../plugins/support.ts";
+import { OWNER_HEADERS as headers, testApp } from "../test-app.ts";
 
 /** A web entry in a new directory: its path. */
 async function entry(text = "globalThis.started = true;\n"): Promise<string> {
-	const dir = await tempDir();
+	const dir = await tempRoot();
 	await writeFile(join(dir, "style.css"), ":root { --brand: red; }\n");
 	await writeFile(join(dir, "main.ts"), `import "./style.css";\n${text}`);
 	return join(dir, "main.ts");
@@ -36,7 +37,7 @@ const WEB_PLUGIN = {
 const page = (request: { readonly nonce: string }, assets: Parameters<typeof pageScripts>[0]): string =>
 	`<!doctype html><title>t</title>${pageScripts(assets, request.nonce)}<div id=root></div>`;
 
-/** A kit app with the web surface and `plugins` (a web kind added). */
+/** A test app with the web surface and `plugins`. */
 async function webApp(
 	options: {
 		readonly plugins?: Record<string, Record<string, string>>;
@@ -45,20 +46,9 @@ async function webApp(
 	} = {},
 ) {
 	return testApp({
-		kinds: { server: { platform: "node" }, worker: { platform: "node" }, web: { platform: "browser" } },
 		plugins: options.plugins ?? {},
 		web: { entry: options.main ?? (await entry()), page, ...(options.public === true ? { public: true } : {}) },
 	});
-}
-
-/** A bearer header of a new owner sign-in of `app`. */
-async function owner(app: Awaited<ReturnType<typeof webApp>>["app"]): Promise<Record<string, string>> {
-	const issued = await app.host.root(
-		async (ctx) =>
-			(await ctx.get(SignIns, {})).issue({ principal: { kind: "owner" }, label: "t", kind: "device" }, ctx),
-		context,
-	);
-	return { authorization: `Bearer ${issued.token}` };
 }
 
 /** The `src`s and `href`s of a page, in order. */
@@ -68,8 +58,9 @@ function urlsOf(html: string): string[] {
 
 describe("the base bundle and the page", () => {
 	it("serves the page with the bootstrap, the scripts and the stylesheets; the files forever", async () => {
-		const { app, port } = await webApp({ plugins: { notes: WEB_PLUGIN } });
-		const headers = await owner(app);
+		// A base of several kilobytes, so its script is worth compressing.
+		const main = await entry(`globalThis.started = true;\nglobalThis.filler = "${"chord ".repeat(1024)}";\n`);
+		const { app, port } = await webApp({ plugins: { notes: WEB_PLUGIN }, main });
 		const answer = await send(port, "GET", "/", { headers });
 		expect(answer.status).toBe(200);
 		const html = answer.body.toString();
@@ -96,6 +87,38 @@ describe("the base bundle and the page", () => {
 		expect(base.headers["content-type"]).toBe("text/javascript; charset=utf-8");
 		expect(base.body.toString()).toContain("globalThis.started=!0");
 		expect((await send(port, "GET", urls[0]!, { headers })).body.toString()).toContain("--brand:");
+		// A client that accepts Brotli gets the same script compressed.
+		const compressed = await send(port, "GET", urls[3]!, { headers: { ...headers, "accept-encoding": "gzip, br" } });
+		expect(compressed.headers["content-encoding"]).toBe("br");
+		expect(compressed.headers.vary).toBe("Accept-Encoding");
+		expect(brotliDecompressSync(compressed.body).toString()).toBe(base.body.toString());
+		await app.close(context);
+	});
+
+	it("loads the base as a module after the plugins' script, preloads its shared chunk, serves its chunks forever", async () => {
+		const main = await entry(
+			'import { shared } from "./shared.ts";\nglobalThis.load = () => [shared, import("./lazy.ts")];\n',
+		);
+		await writeFile(join(main, "..", "shared.ts"), "export const shared = { made: Math.random() };\n");
+		await writeFile(
+			join(main, "..", "lazy.ts"),
+			'import { shared } from "./shared.ts";\nexport const lazy = shared;\n',
+		);
+		const { app, port } = await webApp({ main, plugins: { notes: WEB_PLUGIN } });
+		const html = (await send(port, "GET", "/", { headers })).body.toString();
+		const shared = /<link rel="modulepreload" href="(\/_chord\/web\/lazy\/chunk\.[A-Z0-9]+\.js)">/.exec(html)![1]!;
+		expect(html.indexOf("modulepreload")).toBeLessThan(html.indexOf("<script defer"));
+		expect(html).toMatch(
+			/<script defer src="\/_chord\/web\/plugins\.[0-9a-f]{16}\.js"><\/script>\n<script type="module" src="\/_chord\/web\/base\.[0-9a-f]{16}\.js"><\/script>/,
+		);
+		const base = (await send(port, "GET", `/_chord/web/base.${app.web!.base}.js`, { headers })).body.toString();
+		const lazy = /import\("(\/_chord\/web\/lazy\/lazy\.[A-Z0-9]+\.js)"\)/.exec(base)![1]!;
+		for (const url of [shared, lazy]) {
+			const file = await send(port, "GET", url, { headers });
+			expect(file.status).toBe(200);
+			expect(file.headers["content-type"]).toBe("text/javascript; charset=utf-8");
+			expect(file.headers["cache-control"]).toBe("private, max-age=31536000, immutable");
+		}
 		await app.close(context);
 	});
 
@@ -123,7 +146,6 @@ describe("the base bundle and the page", () => {
 		const again = await testApp({
 			dataDir: first.dataDir,
 			root: first.root,
-			kinds: { server: { platform: "node" }, web: { platform: "browser" } },
 			web: { entry: main, page },
 		});
 		expect(again.app.web!.base).toBe(hash);
@@ -132,7 +154,6 @@ describe("the base bundle and the page", () => {
 		const changed = await testApp({
 			dataDir: first.dataDir,
 			root: first.root,
-			kinds: { server: { platform: "node" }, web: { platform: "browser" } },
 			web: { entry: main, page },
 		});
 		expect(changed.app.web!.base).not.toBe(hash);
@@ -143,7 +164,6 @@ describe("the base bundle and the page", () => {
 describe("plugin scripts", () => {
 	it("serves each web facet as a script that registers itself, and the set as one combined file; no eval", async () => {
 		const { app, port } = await webApp({ plugins: { notes: WEB_PLUGIN } });
-		const headers = await owner(app);
 		const scripts = await app.host.get(WebScripts, {}, context);
 		const set = setOf(scripts);
 		expect(set.base).toBe(app.web!.base);
@@ -178,7 +198,6 @@ describe("plugin scripts", () => {
 			"icon.svg": "<svg/>",
 		};
 		const { app, port, root } = await webApp({ plugins: { pictured, notes: WEB_PLUGIN } });
-		const headers = await owner(app);
 		const asset = setOf(await app.host.get(WebScripts, {}, context));
 		const script = (
 			await send(port, "GET", asset.plugins.find(({ name }) => name === "pictured")!.url, { headers })
@@ -197,7 +216,6 @@ describe("plugin scripts", () => {
 
 	it("publishes a new set on a rollout without waiting for clients; the previous files stay served", async () => {
 		const { app, port, root } = await webApp({ plugins: { notes: WEB_PLUGIN } });
-		const headers = await owner(app);
 		const scripts = await app.host.get(WebScripts, {}, context);
 		const before = setOf(scripts);
 		await writeFile(join(root, "notes", "notes.css"), ".notes { color: var(--fg); }");
@@ -277,7 +295,10 @@ describe("a rollout publishes only what changed (ERNDL-1064)", () => {
 		// Nothing pushed: the surface's current-scripts object is never fetched (Opus).
 		const gets = vi.spyOn(app.host, "get");
 		for (let round = 0; round < 5; round++) {
-			await edit(app, root, plugin("a"));
+			// A comment at the end of the facet's file: the plugin is dirty and rebuilt, its output the same (a save of the
+			// same bytes alone marks nothing).
+			const files = plugin("a");
+			await edit(app, root, { ...files, "web.ts": `${files["web.ts"]}\n// round ${round}\n` });
 			expect(webReport(await app.applyChanges(context))).toEqual({
 				plugins: { added: [], changed: [], removed: [] },
 				failed: [],
@@ -366,7 +387,7 @@ describe("a rollout publishes only what changed (ERNDL-1064)", () => {
 
 describe("an app serving the surface itself (routes: false)", () => {
 	it("contributes no routes, and gives the files, the page's assets and the base hash", async () => {
-		const root = join(await tempDir(), "plugins");
+		const root = join(await tempRoot(), "plugins");
 		await mkdir(join(root, "notes"), { recursive: true });
 		await writeFile(join(root, "notes", "package.json"), '{ "name": "notes" }');
 		await writeFile(join(root, "notes", "web.ts"), "export default { setup() {} };\n");
@@ -409,12 +430,13 @@ describe("an app serving the surface itself (routes: false)", () => {
 			expect(assets).toEqual({
 				bootstrap: pageBootstrap(base!, set),
 				script: `/_chord/web/base.${base}.js`,
+				preload: [],
 				plugins: set.combined,
 				styles: [`/_chord/web/base.${base}.css`],
 			});
-			const file = await web.file(set.combined);
+			const file = await web.file(set.combined, null);
 			expect(file.kind).toBe("bytes");
-			expect((await web.file("/_chord/web/none.js")).kind).toBe("error");
+			expect((await web.file("/_chord/web/none.js", null)).kind).toBe("error");
 			scripts.release();
 		} finally {
 			await http.close(context);

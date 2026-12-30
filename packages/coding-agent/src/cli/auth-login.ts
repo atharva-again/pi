@@ -11,8 +11,6 @@ import type { LoginTerminal } from "./auth-terminal.ts";
 export interface AuthLoginOptions {
 	modelRuntime: ModelRuntime;
 	terminal: LoginTerminal;
-	agentDir: string;
-	cwd: string;
 	getDeviceId: () => string;
 	/** Aborts the login, e.g. on Ctrl+C. */
 	signal: AbortSignal;
